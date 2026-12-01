@@ -10,9 +10,10 @@
  * 数据来自 `result.logs`——**只有详情端点返回**（列表端点为控制
  * 响应体积会剥离它）。
  */
-import { computed, ref, watch, nextTick } from 'vue';
+import { computed, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import type { JobLogEntry } from '../types';
+import { newestFirst } from '../utils/logs';
 
 const props = defineProps<{
   logs: JobLogEntry[] | null | undefined;
@@ -21,10 +22,8 @@ const props = defineProps<{
 /** 只看警告+错误（默认关——成功运行时 INFO 是主要信息）。 */
 const onlyProblems = ref(false);
 
-const logBox = ref<HTMLElement | null>(null);
-
 const visible = computed<JobLogEntry[]>(() => {
-  const list = props.logs ?? [];
+  const list = newestFirst(props.logs);
   if (!onlyProblems.value) return list;
   return list.filter((l) => l.level === 'WARNING' || l.level === 'ERROR' || l.level === 'CRITICAL');
 });
@@ -56,15 +55,6 @@ function levelClass(level: string): string {
   }
 }
 
-/** 新日志到达时滚到底。 */
-watch(
-  () => visible.value.length,
-  async () => {
-    await nextTick();
-    if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight;
-  },
-);
-
 async function copyAll(): Promise<void> {
   const text = visible.value
     .map((l) => `[${logTime(l.ts)}] ${l.level} ${l.logger}: ${l.message}`)
@@ -95,7 +85,7 @@ async function copyAll(): Promise<void> {
 
     <div v-if="!logs || !logs.length" class="log-empty dim">本次运行没有采集到日志</div>
 
-    <div v-else ref="logBox" class="log-box">
+    <div v-else class="log-box">
       <div v-for="(l, i) in visible" :key="i" class="log-line" :class="levelClass(l.level)">
         <span class="log-time mono">{{ logTime(l.ts) }}</span>
         <span class="log-level mono">{{ l.level }}</span>

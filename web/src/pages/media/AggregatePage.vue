@@ -113,7 +113,7 @@
           <span>❌ 失败 {{ jobOf(group.id)!.failed }}</span>
           <span>⏭ 跳过 {{ jobOf(group.id)!.skipped }}</span>
         </div>
-        <div v-for="(l, i) in jobOf(group.id)!.logs.slice(-4)" :key="i" class="progress-log">
+        <div v-for="(l, i) in recentJobLogs(group.id)" :key="i" class="progress-log">
           {{ l }}
         </div>
       </div>
@@ -355,6 +355,7 @@ import type {
   StagingRow,
 } from '../../types';
 import { formatBytes } from '../../utils/format';
+import { newestFirst } from '../../utils/logs';
 
 const groups = ref<AggregateGroup[]>([]);
 const stats = ref<AggregateGroupStats[]>([]);
@@ -446,6 +447,11 @@ onUnmounted(() => {
 /** 某组的归拢 job（没有则 undefined）。 */
 function jobOf(groupId: number): AggregateSyncJob | undefined {
   return jobs.value[groupId];
+}
+
+/** 某组归拢 job 的最近 4 条日志（最新在最上面）。 */
+function recentJobLogs(groupId: number): string[] {
+  return newestFirst(jobOf(groupId)?.logs, 4);
 }
 
 function jobStateLabel(state: string): string {

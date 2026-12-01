@@ -369,7 +369,7 @@
         />
 
         <div class="scan-log">
-          <div v-for="(line, i) in scanJob.logs" :key="i" class="log-line mono">
+          <div v-for="(line, i) in scanLogs" :key="i" class="log-line mono">
             {{ line }}
           </div>
         </div>
@@ -521,6 +521,7 @@ import type {
   SmsVerifyResult,
 } from '../../types';
 import { formatBytes, formatTime } from '../../utils/format';
+import { newestFirst } from '../../utils/logs';
 import DataTable from '../../components/DataTable.vue';
 import DirBrowser from '../../components/DirBrowser.vue';
 import PageHeader from '../../components/PageHeader.vue';
@@ -994,6 +995,7 @@ function scanDisabledTip(record: Driver): string {
 /** 扫描进度弹窗 */
 const scanOpen = ref(false);
 const scanJob = ref<ScanJob | null>(null);
+const scanLogs = computed(() => newestFirst(scanJob.value?.logs));
 /** 去重明细是否展开（默认折叠——展开会撑高详情面板） */
 const dedupOpen = ref(false);
 let scanTimer: number | undefined;
