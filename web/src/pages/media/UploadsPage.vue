@@ -347,6 +347,7 @@ import type {
   UploadRuntime,
   UploadTask,
 } from '../../types';
+import { buildCloudTargetStack, buildLocalDirStack, cloudTargetPathOf } from '../../utils/dirStack';
 import { formatBytes } from '../../utils/format';
 import { useSubPathPicker } from '../../composables/useSubPathPicker';
 
@@ -594,7 +595,7 @@ function openCreate(): void {
   form.aggregate_group_id = undefined;
   form.aggregate_sub_path = '';
   form.watch_root = '';
-  localStack.value = [{ id: '/', name: '/' }];
+  localStack.value = buildLocalDirStack('/');
   localDirs.value = [];
   form.include_subdirs = true;
   form.enabled = true;
@@ -602,7 +603,7 @@ function openCreate(): void {
   form.conflict_policy = 1;
   form.target_file_id = '';
   form.target_path = '';
-  targetStack.value = [{ id: '', name: '网盘根目录' }];
+  targetStack.value = buildCloudTargetStack('');
   targetDirs.value = [];
   formOpen.value = true;
   if (form.driver_id) void loadTargetDirs('');
@@ -618,7 +619,7 @@ function openEdit(task: UploadTask): void {
   form.aggregate_group_id = task.aggregate_group_id ?? undefined;
   form.aggregate_sub_path = task.aggregate_sub_path ?? '';
   form.watch_root = task.watch_root;
-  localStack.value = [{ id: task.watch_root, name: task.watch_root }];
+  localStack.value = buildLocalDirStack(task.watch_root);
   localDirs.value = [];
   form.include_subdirs = task.include_subdirs;
   form.enabled = task.enabled;
@@ -626,9 +627,9 @@ function openEdit(task: UploadTask): void {
   form.conflict_policy = task.conflict_policy;
   form.target_file_id = task.target_file_id;
   form.target_path = task.target_path ?? '';
-  // 目录浏览器从**目标目录本身**开始（部分网盘没有「路径 ↔ id」反查，
-  // 只能从 id 往下钻，无法回到父级）
-  targetStack.value = [{ id: task.target_file_id, name: (task.target_path ?? '') || '目标目录' }];
+  // 保留「网盘根目录」作为第 0 项：编辑时停在当前目标目录可直接往下钻，
+  // 需要换目录时也能点面包屑或「返回上一级」回到根目录重选。
+  targetStack.value = buildCloudTargetStack(task.target_file_id, task.target_path);
   targetDirs.value = [];
   formOpen.value = true;
   if (form.mode === 'driver') void loadTargetDirs(task.target_file_id);
@@ -641,7 +642,7 @@ function onModeChange(): void {
     form.driver_id = undefined;
     form.target_file_id = '';
     form.target_path = '';
-    targetStack.value = [{ id: '', name: '网盘根目录' }];
+    targetStack.value = buildCloudTargetStack('');
     targetDirs.value = [];
     if (!form.aggregate_group_id && aggregateGroups.value.length > 0) {
       const firstGroup = aggregateGroups.value[0];
@@ -651,6 +652,10 @@ function onModeChange(): void {
     form.aggregate_group_id = undefined;
     form.aggregate_sub_path = '';
     form.driver_id = targetDrivers.value[0]?.id;
+    form.target_file_id = '';
+    form.target_path = '';
+    targetStack.value = buildCloudTargetStack('');
+    targetDirs.value = [];
     void loadTargetDirs('');
   }
 }
@@ -720,7 +725,7 @@ function confirmSubPath(): void {
 function onDriverChange(driverId: number): void {
   form.target_file_id = '';
   form.target_path = '';
-  targetStack.value = [{ id: '', name: '网盘根目录' }];
+  targetStack.value = buildCloudTargetStack('');
   targetDirs.value = [];
   void loadTargetDirs('', driverId);
 }
@@ -739,18 +744,6 @@ async function loadTargetDirs(parentId: string, driverId?: number): Promise<void
   } finally {
     loadingTarget.value = false;
   }
-}
-
-/**
- * 由面包屑栈拼出目标路径（展示用）。
- *
- * 根节点（id 为空串 = 网盘根目录）不参与拼接 —— 它的「名字」只是占位。
- */
-function targetPathOf(stack: DirEntry[]): string {
-  return stack
-    .map((c) => c.name)
-    .filter((n) => n !== '网盘根目录')
-    .join('/');
 }
 
 // ---- 本地目录浏览 ----
@@ -799,7 +792,7 @@ function goLocal(index: number): void {
 function openTarget(entry: DirEntry): void {
   targetStack.value = [...targetStack.value, entry];
   form.target_file_id = entry.id;
-  form.target_path = targetPathOf(targetStack.value);
+  form.target_path = cloudTargetPathOf(targetStack.value);
   void loadTargetDirs(entry.id);
 }
 
@@ -808,7 +801,7 @@ function goTarget(index: number): void {
   targetStack.value = targetStack.value.slice(0, index + 1);
   const picked = targetStack.value[index];
   form.target_file_id = picked?.id ?? '';
-  form.target_path = targetPathOf(targetStack.value);
+  form.target_path = cloudTargetPathOf(targetStack.value);
   void loadTargetDirs(picked?.id ?? '');
 }
 
