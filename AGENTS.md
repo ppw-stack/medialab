@@ -1176,6 +1176,73 @@ uv run pytest --cov=app              # 带覆盖率（门槛 65，阻断；实�
 ## 提交信息格式
 Conventional Commits，作用域示例：`feat(crypto)` / `fix(free-seed)` / `docs(req)` / `refactor(sites)` / `feat(sites)` (FR-1.6 站点 userdata) / `feat(db)` (SiteUserData 表) / `feat(api)` (user_data 端点) / `feat(web)` (UserData.vue) / `feat(scheduler)` (调度作业/配置/历史) / `feat(cross-seed)` (辅种下载器巡查 + 快照落库) / `feat(checkin)` (FR-3.6 站点每日签到) / `feat(bonus)` (站点时魔抓取)。
 
+## 创建与合并 PR 要求
+
+`main` 分支已启用分支保护与 `save-main` ruleset（含 `enforce_admins: true`），**禁止直接向 `main` 推送、强推或删除分支**，所有改动必须通过功能/修复分支提交 PR 合入 `main`。
+
+### 1. 必选状态检查（4 项全绿才允许合并）
+GitHub 分支保护强制要求以下 4 项检查全部通过（`strict: false`）：
+
+1. **`backend (ruff + mypy + pytest)`**（`.github/workflows/ci.yml`）：
+   - `uv sync --extra dev --extra guangya --frozen`（改动依赖必须同步 `uv.lock`）
+   - `uv run ruff check app/ tests/`
+   - `uv run mypy app/`
+   - `uv run pytest --cov=app --cov-report=term-missing --cov-fail-under=66`（CI 覆盖率阻断门槛 ≥ 66%）
+2. **`frontend (vue-tsc + ESLint + Prettier)`**（`.github/workflows/ci.yml`）：
+   - `npm run type-check && npm run build`（先含 `tsconfig.test.json` 全量类型检查，再构建生产工程）
+   - `node scripts/check-types-placement.mjs`（API 契约类型集中在 `web/src/types.ts`）
+   - `node scripts/check-css-classes.mjs`（template 使用的 class 必须有样式定义）
+   - `npm run lint`（ESLint `--max-warnings 0`）
+   - `npm run format:check`（Prettier）
+   - `npm test`（`node:test` 前端单元测试，需 Node ≥ 22.18）
+3. **`compose (配置语法)`**（`.github/workflows/ci.yml`）：
+   - 以 `.env.example` 作为 `.env` 运行 `docker compose config --quiet`，校验 `docker-compose.yml` 语法与变量插值。
+4. **`Kody Code Review`**（`kodus-config.yml` / `medialab/kodus-config.yml`）：
+   - PR 创建/更新后自动触发（含 Draft PR），检查 `bug` / `performance` / `security`。
+   - 开启 `repoInstructionsEnabled: true`，自动对照本文件 `AGENTS.md` 与 `.kody-rules/`（分层约束、单实例、时间口径、DB 迁移安全、禁止泛用 `except`、禁止硬编码密钥、启动降级登记等）审查改动。
+   - 建议过滤阈值为 `medium`（对 `.kody-rules` 不应用过滤）。
+
+### 2. 审查与合并规则
+- **所有审查对话必须解决**（`required_conversation_resolution: true`）：含 `Kody Code Review` 在内产生的所有未解决评论线程，必须逐条修复或说明后标记为 Resolved 才能合并。
+- **Approve 数量**：`required_approving_review_count: 0`（不强制人工审批，满足 4 项检查 + 对话全解决即可合并）。
+- **合并方式与分支清理**：支持 Merge / Squash / Rebase 合并（未开启自动合并）；未开启 `delete_branch_on_merge`，合并后按需清理远端分支。
+
+### 3. PR 描述与 Kody Bot 必查规则（实测 PR #38–#48）
+仓库无 `.github/pull_request_template.md`，但 `kodus-review2123[bot]` 在服务端启用了全局 Kody Rules，**每个 PR 创建后会自动按以下规则逐条审查并在缺失时发评论（未 Resolve 会阻断合并）**。创建 PR 时请直接在描述中一次写齐：
+
+1. **五段完整模板**（`Provide a complete PR description template`）：
+   - **Motivation / 背景与问题**
+   - **Approach / 改动内容**
+   - **Considered Alternatives / 备选方案对比**（说明为何选当前方案而非其他方案）
+   - **Risk & Rollout / 风险与上线回滚**
+   - **Testing Evidence / 测试证据**
+2. **上线计划、特性开关与回滚步骤**（`Document rollout, flags, and rollback`）：
+   - 涉及用户可见（UI/行为）或生产行为变更时，写明上线方式、是否需要 feature flag / 灰度（不需要需显式说明理由）、观察/监控信号、以及具体回滚步骤（如 `revert` 提交并重新发布）。
+3. **测试证据与验证步骤**（`Include testing evidence or steps-to-reproduce`）：
+   - 写明执行的测试命令、新增/修改的回归用例与断言、预期与实际结果；修复生产故障时附上复现或观测证据。
+4. **工单 / Issue 跟踪引用**（`Link an issue or ticket reference`）：
+   - 关联 GitHub Issue / 工单编号（`Refs` / `Fixes`）；若无外部工单，显式说明需求来源并写明关联 commit / PR 作为追踪锚点。
+5. **Owner 与定向审查引导**（`Assign owners and request targeted reviewers`）：
+   - 标明受影响模块的 **Owner / 负责域**，并写明 **What to review**（重点核对的逻辑与边界条件）。
+6. **定制评审清单**（`Add a reviewer checklist in the PR`）：
+   - 附上针对本次变更的 **审查清单**（`- [ ] ...` 勾选列表），覆盖关键行为、边界情况、测试门禁与回滚确认。
+7. **描述与 Diff 一致，禁止隐藏 Scope Creep**（`PR description must match code changes`）：
+   - diff 中的所有改动必须在描述中体现，不得夹带未提及的脚本、配置或模块；如有附带改动须拆分独立 PR 或在 `Additional changes` 中说明理由与风险。
+8. **代码质量专项**：
+   - **行为变更必须补测试**（`Behavioral changes must add or update tests`）；
+   - **Bugfix 必须修根因**，不能只做表面兜底（`Bugfix PRs must match the real production failure`）；
+   - **涉及数据库迁移 / Schema 变更**（新建表、改列、加索引等）：必须补充建表/迁移方式与执行时机、锁表与停机风险评估、回滚方案（含数据影响）与失败观测手段。
+
+> **与 Kody Bot 交互提示**：
+> - PR 根目录评论 `@kody start-review` 可手动触发重审；评论 `@kody -v business-logic` 可按业务规则验证。
+> - `kodus-config.yml` 配置了 `generatePRSummary: true` + `behaviourForExistingDescription: 'replace'`，修改 PR 描述补齐上述小节后注意保留/核对完整正文，并在修复后将 bot 评论逐条标记为 Resolved。
+
+### 4. PR 规范与附带检查
+- **标题格式**：遵循 Conventional Commits（如 `feat(web): ...`、`fix(seed): ...`、`chore(release): ...`）；Squash 合并默认采用 PR 标题。
+- **提交前本地门禁**：`web/.husky/` 已配 `pre-commit`（`lint-staged`）与 `pre-push`（`npm run check`）；涉及分层或 `app/` 依赖改动时须本地跑 `uv run pytest tests/unit/test_layering.py`。
+- **契约变更登记**：若 PR 修改了公开 HTTP API 的状态码或响应体语义，必须同步更新 `CHANGELOG.md`。
+- **镜像发布边界**：PR 仅跑 `ci.yml`，**不会触发** `docker-image.yml` 构建镜像；日常合入 `main` 同样不出镜像，需发布时在 `main` 上打 `v*` semver tag 触发构建。
+
 ## 前端检查
 ```bash
 cd web && npm run check                          # lint + format:check + type-check + test（提交前跑这个）
