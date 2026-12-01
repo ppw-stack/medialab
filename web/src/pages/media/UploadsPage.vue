@@ -129,8 +129,8 @@
               <span class="muted">补偿事件流漏掉的文件</span>
             </a-space>
 
-            <div ref="logBox" class="logs">
-              <div v-for="(line, i) in runtime?.logs ?? []" :key="i" class="log-line">
+            <div class="logs">
+              <div v-for="(line, i) in runtimeLogs" :key="i" class="log-line">
                 <span class="log-time">{{ logTime(line) }}</span>
                 <span class="log-text">{{ logText(line) }}</span>
               </div>
@@ -332,7 +332,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import DirBrowser from '../../components/DirBrowser.vue';
 import DataTable from '../../components/DataTable.vue';
@@ -348,6 +348,7 @@ import type {
   UploadTask,
 } from '../../types';
 import { formatBytes } from '../../utils/format';
+import { newestFirst } from '../../utils/logs';
 import { useSubPathPicker } from '../../composables/useSubPathPicker';
 
 const tasks = ref<UploadTask[]>([]);
@@ -359,7 +360,7 @@ const syncing = ref(false);
 /** 详情面板当前选中的任务 */
 const current = ref<UploadTask | null>(null);
 const runtime = ref<UploadRuntime | null>(null);
-const logBox = ref<HTMLElement | null>(null);
+const runtimeLogs = computed(() => newestFirst(runtime.value?.logs));
 
 /** 新建 / 编辑表单 */
 const formOpen = ref(false);
@@ -508,15 +509,9 @@ async function poll(): Promise<void> {
     runtime.value = await api.get<UploadRuntime>(
       `/upload-tasks/${String(current.value.id)}/status`,
     );
-    await scrollLogs();
   } catch {
     // 任务被删了就算了
   }
-}
-
-async function scrollLogs(): Promise<void> {
-  await nextTick();
-  if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight;
 }
 
 // ---- 详情 ----

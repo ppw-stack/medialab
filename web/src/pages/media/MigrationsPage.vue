@@ -250,8 +250,8 @@
         日志
         <span class="muted">（每 2 秒自动刷新）</span>
       </div>
-      <div ref="logBox" class="logs">
-        <div v-for="(line, i) in job.logs" :key="i" class="log-line">
+      <div class="logs">
+        <div v-for="(line, i) in migrationLogs" :key="i" class="log-line">
           <span class="log-time">{{ logTime(line) }}</span>
           <span class="log-text">{{ logText(line) }}</span>
         </div>
@@ -261,13 +261,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import DirBrowser from '../../components/DirBrowser.vue';
 import PageHeader from '../../components/PageHeader.vue';
 import { errMsg, mediaApi as api } from '../../api';
 import type { DirEntry, Driver, MigrationJob, MigrationRunInput } from '../../types';
 import { formatBytes } from '../../utils/format';
+import { newestFirst } from '../../utils/logs';
 import DataTable from '../../components/DataTable.vue';
 
 const drivers = ref<Driver[]>([]);
@@ -294,7 +295,7 @@ const form = reactive({
 const job = ref<MigrationJob | null>(null);
 const starting = ref(false);
 const cancelling = ref(false);
-const logBox = ref<HTMLElement | null>(null);
+const migrationLogs = computed(() => newestFirst(job.value?.logs));
 
 let timer: number | undefined;
 
@@ -410,14 +411,6 @@ async function onTargetDriverChange(): Promise<void> {
 }
 
 onUnmounted(stopPolling);
-
-watch(
-  () => job.value?.logs.length,
-  async () => {
-    await nextTick();
-    if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight;
-  },
-);
 
 // -- 目录浏览 --
 
