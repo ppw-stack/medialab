@@ -39,6 +39,20 @@ services:
       # 走 <nas> 的 Public 共享（<生产机> 上已 CIFS 挂载），Emby 因此无需改挂载，
       # 只要在 Emby 里加一个库路径即可。
       - ${LIBRARY_DIR:?LIBRARY_DIR 必须指向 STRM 输出目录}:/app/library
+      # <nas> Public 共享的 home 目录——**整目录原样挂载**（容器内外同路径，
+      # 容器里看到的路径与 <生产机> 宿主机上的路径完全一致）。
+      #
+      # 为什么整目录挂：容器看不到宿主机任意路径，面板的「本地目录浏览器」
+      # 只能列出容器内路径。只挂 downloads / WATCH_DIR 时，home 下其余目录
+      # （暂存区 / 临时区 / 媒体库 / CloudDrive …）在面板里**不可见、不可选**。
+      #
+      # ⚠️ 与下面的 downloads 映射**并存、不替代**：孤儿扫描要求容器路径与
+      #    下载器的 downloadDir 完全一致（<nas> 上是
+      #    /share/Public/home/downloads），那条映射不能去掉；也不要把它改到
+      #    本挂载下的 /mnt/remotes/.../home/downloads（路径不一致会全判孤儿）。
+      #
+      # **读写挂载**：整理刮削（move 模式）与「同步成功后删除本地文件」都要写。
+      - ${NAS_HOME_ROOT:?NAS_HOME_ROOT 必须指向 NAS 的 home 目录（如 /mnt/remotes/<nasIP>_Public/home）}:${NAS_HOME_ROOT}:rw
       # 上传任务的监听目录（可选）。容器看不到宿主机任意路径——
       # 要监听的目录必须挂进来，且**容器内外路径要一致**
       # （面板上按容器内路径选）。
