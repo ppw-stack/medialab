@@ -172,6 +172,15 @@ ssh <别名> "cd /mnt/user/appdata/medialab/app && TAG=1.0.2 docker compose -f d
 > 处理：`docker kill -s KILL medialab`（已退出后 `up -d` 会重建）。
 > 若容器名被占（Docker 自动加随机前缀），先 `docker compose down` 清干净
 > 再 `up -d`，容器名即恢复标准 `medialab`。
+>
+> ⚠️ **重建后可能先启动失败几十秒（单实例租约 TTL）**（2026-12-03 实测）：
+> `up -d` 重建容器时，旧实例若在 `stop_grace_period`（60s）内没优雅退出
+> （有在途上传 / 扫描任务时常见），会被 SIGKILL → 来不及释放
+> `app_instance_lease` → 新容器在租约到期前反复报
+> `InstanceLeaseError: 检测到另一个正在运行的实例` 并重启。
+> **等约 1 分钟会自愈**（`LEASE_TTL_SEC=60`，到期后新实例自然接管），
+> 不要去手动删租约行；也**不要**因此回滚镜像——`docker ps` 显示
+> `Restarting` 属于预期过渡态，`health: starting` → `healthy` 即可。
 
 启动后等待 15 秒让 healthcheck 通过。
 
