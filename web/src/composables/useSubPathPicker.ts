@@ -21,7 +21,7 @@
 import { ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { errMsg, mediaApi as api } from '../api';
-import type { AggregateTargetGroup, DirEntry } from '../types';
+import type { AggregateTargetGroup, CreateTargetDirResult, DirEntry } from '../types';
 
 export function useSubPathPicker(group: () => AggregateTargetGroup | undefined) {
   /** 浏览器弹框是否打开 */
@@ -31,6 +31,8 @@ export function useSubPathPicker(group: () => AggregateTargetGroup | undefined) 
   /** 当前层的子目录 */
   const subPathDirs = ref<DirEntry[]>([]);
   const loadingSubPath = ref(false);
+  /** 新建目录请求在途 */
+  const creatingSubPath = ref(false);
 
   /** 列出某个目录下的子目录（主盘 = 读能力，不校验是否支持上传）。 */
   async function loadSubPathDirs(parentId: string): Promise<void> {
@@ -80,6 +82,39 @@ export function useSubPathPicker(group: () => AggregateTargetGroup | undefined) 
   }
 
   /**
+   * 在**当前浏览的目录**下新建一层子目录，成功后进入它。
+   *
+   * 建的是**主盘归拢目标目录**下的真实目录（走 `POST /upload-tasks/targets`
+   * ——与「指定存储源」的云端目标目录同一端点）。目录名已存在时后端复用
+   * 已有目录（`created=false`），这里照样进入，不生成 `(1)` 副本。
+   *
+   * ⚠️ 只是进入新目录，**不自动确认**——用户仍需点「使用此目录」才会
+   * 写进表单（与「正在看哪个目录」的既有语义一致）。
+   */
+  async function createSubPathDir(name: string): Promise<void> {
+    const g = group();
+    const current = subPathStack.value[subPathStack.value.length - 1];
+    if (!g || !current) return;
+    creatingSubPath.value = true;
+    try {
+      const resp = await api.post<CreateTargetDirResult>('/upload-tasks/targets', {
+        driver_id: g.master_driver_id,
+        parent_id: current.id,
+        name,
+      });
+      const dir = resp.dir;
+      if (resp.created) message.success(`已创建目录「${dir.name}」`);
+      else message.info(`目录「${dir.name}」已存在，直接进入`);
+      subPathStack.value = [...subPathStack.value, dir];
+      await loadSubPathDirs(dir.id);
+    } catch (e) {
+      message.error(errMsg(e, '新建目录失败'));
+    } finally {
+      creatingSubPath.value = false;
+    }
+  }
+
+  /**
    * 确认：把面包屑（**去掉起点**）转成相对子路径。
    *
    * 停在起点 = 空串 = 不覆盖（直接落在归拢目标目录根）。
@@ -98,9 +133,11 @@ export function useSubPathPicker(group: () => AggregateTargetGroup | undefined) 
     subPathStack,
     subPathDirs,
     loadingSubPath,
+    creatingSubPath,
     openSubPathPicker,
     openSubPath,
     goSubPath,
+    createSubPathDir,
     applySubPath,
   };
 }

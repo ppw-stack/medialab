@@ -270,8 +270,11 @@
               :stack="targetStack"
               :dirs="targetDirs"
               :loading="loadingTarget"
+              :creatable="form.driver_id !== undefined"
+              :creating="creatingTarget"
               @open="openTarget"
               @go="goTarget"
+              @create="createTargetDir"
             />
           </div>
           <div class="muted hint">已选：{{ form.target_path || '（未选）' }}</div>
@@ -321,8 +324,11 @@
         :stack="subPathStack"
         :dirs="subPathDirs"
         :loading="loadingSubPath"
+        :creatable="canCreateSubPath"
+        :creating="creatingSubPath"
         @open="openSubPath"
         @go="goSubPath"
+        @create="createSubPathDir"
       />
       <div class="muted hint" style="margin-top: 8px">
         选中的目录会作为主盘「归拢目标目录」下的相对子路径；回到起点 = 不覆盖。
@@ -340,6 +346,7 @@ import PageHeader from '../../components/PageHeader.vue';
 import { errMsg, mediaApi as api } from '../../api';
 import type {
   AggregateTargetGroup,
+  CreateTargetDirResult,
   DirEntry,
   Driver,
   SyncNowResult,
@@ -392,6 +399,8 @@ const localDirs = ref<DirEntry[]>([]);
 const loadingLocal = ref(false);
 const targetDirs = ref<DirEntry[]>([]);
 const loadingTarget = ref(false);
+/** 「新建目录」请求在途 */
+const creatingTarget = ref(false);
 
 /** 可选的聚合组（「本地同步到网盘聚合」的目标） */
 const aggregateGroups = ref<AggregateTargetGroup[]>([]);
@@ -415,15 +424,30 @@ const selectedGroup = computed(() =>
   aggregateGroups.value.find((g) => g.group_id === form.aggregate_group_id),
 );
 
+/**
+ * 聚合组的**主盘是否支持上传**（决定「目标子目录」里能否新建目录）。
+ *
+ * 建目录是上传能力（走 `UploadDriver.create_dir`）；主盘不支持上传时
+ * 仍可手填子路径——归拢引擎会逐层建目录，只是没有这个按钮。
+ */
+const canCreateSubPath = computed(() => {
+  const g = selectedGroup.value;
+  if (!g) return false;
+  const master = drivers.value.find((d) => d.id === g.master_driver_id);
+  return master !== undefined && uploadableTypes.value.includes(master.type);
+});
+
 /** 目标子目录浏览器（从**主盘归拢目标目录**往下钻） */
 const {
   subPathOpen,
   subPathStack,
   subPathDirs,
   loadingSubPath,
+  creatingSubPath,
   openSubPathPicker,
   openSubPath,
   goSubPath,
+  createSubPathDir,
   applySubPath,
 } = useSubPathPicker(() => selectedGroup.value);
 
@@ -798,6 +822,33 @@ function goTarget(index: number): void {
   form.target_file_id = picked?.id ?? '';
   form.target_path = cloudTargetPathOf(targetStack.value);
   void loadTargetDirs(picked?.id ?? '');
+}
+
+/**
+ * 在**当前浏览的目标目录**下新建一层子目录，成功后进入并选中它。
+ *
+ * 同名已存在时后端复用已有目录（`created=false`）——不生成 `(1)` 副本，
+ * 也照样进入（用户要用的就是那个目录）。
+ */
+async function createTargetDir(name: string): Promise<void> {
+  const driverId = form.driver_id;
+  if (!driverId) return;
+  const current = targetStack.value[targetStack.value.length - 1];
+  creatingTarget.value = true;
+  try {
+    const resp = await api.post<CreateTargetDirResult>('/upload-tasks/targets', {
+      driver_id: driverId,
+      parent_id: current ? current.id : '',
+      name,
+    });
+    if (resp.created) message.success(`已创建目录「${resp.dir.name}」`);
+    else message.info(`目录「${resp.dir.name}」已存在，直接选中`);
+    openTarget(resp.dir);
+  } catch (e) {
+    message.error(errMsg(e, '新建目录失败'));
+  } finally {
+    creatingTarget.value = false;
+  }
 }
 
 /** 日志行的时间戳（后端格式 ``[HH:MM:SS] 内容``）。 */

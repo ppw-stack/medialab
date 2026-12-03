@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.auth import require_session
-from app.domain.upload_types import DEFAULT_UPLOAD_CONCURRENCY
+from app.domain.upload_types import DEFAULT_UPLOAD_CONCURRENCY, MAX_DIR_NAME_LEN
 from app.services import upload_tasks, watch_manager
 from app.services.upload_tasks import UploadTaskError, UploadTaskView
 
@@ -120,6 +120,18 @@ class UploadTaskOut(BaseModel):
     runtime_error: str | None = None
 
 
+class CreateTargetDirIn(BaseModel):
+    """在目标网盘目录下新建一层子目录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    driver_id: int
+    #: 父目录 id；留空 = 账号根目录（光鸭的根 fileId 就是空串）
+    parent_id: str = Field(default="", max_length=128)
+    #: 目录名（**只允许一层**，不能含 /）
+    name: str = Field(..., min_length=1, max_length=MAX_DIR_NAME_LEN)
+
+
 def _to_out(row: UploadTaskView) -> UploadTaskOut:
     """service 层 dataclass → 输出模型。"""
     return UploadTaskOut(
@@ -193,6 +205,31 @@ async def browse_targets(driver_id: int, parent_id: str = "") -> dict[str, Any]:
         "driver_id": driver_id,
         "parent_id": parent_id,
         "dirs": [{"id": rid, "name": name} for rid, name in dirs],
+    }
+
+
+@router.post("/targets")
+async def create_target_dir_route(payload: CreateTargetDirIn) -> dict[str, Any]:
+    """在目标网盘目录下**新建一层**子目录（已存在则复用）。
+
+    数据同步配置用（「指定存储源」的云端目标目录 / 「网盘聚合」的目标
+    子目录选择器都走这里）。**只能建一层**——逐层由用户进入后再建；
+    ``parent_id`` 留空 = 账号根目录。
+
+    同名已存在时返回 ``created=false`` 与已有目录 id，**不会**生成
+    ``xxx(1)`` 副本（驱动层 ``fail_if_name_exist``）。
+    """
+    try:
+        dir_id, name, created = await upload_tasks.create_target_dir(
+            payload.driver_id, payload.parent_id, payload.name
+        )
+    except UploadTaskError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {
+        "driver_id": payload.driver_id,
+        "parent_id": payload.parent_id,
+        "dir": {"id": dir_id, "name": name},
+        "created": created,
     }
 
 

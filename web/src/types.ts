@@ -1196,6 +1196,22 @@ export interface UploadCapabilities {
   uploadable_types: string[];
 }
 
+/**
+ * 在目标网盘下新建一层目录的结果（`POST /api/upload-tasks/targets`）。
+ *
+ * 同名目录已存在时 `created=false` 并返回**已有目录**的 id——
+ * 驱动层 `fail_if_name_exist` 保证不会生成 `xxx(1)` 副本。
+ */
+export interface CreateTargetDirResult {
+  driver_id: number;
+  /** 父目录 id（空串 = 账号根目录） */
+  parent_id: string;
+  /** 新目录（或已存在的同名目录） */
+  dir: DirEntry;
+  /** `true` = 本次新建 / `false` = 复用了已有目录 */
+  created: boolean;
+}
+
 /** 聚合组的一个候选落点（组内的一个副盘 + 它的缓冲根）。 */
 export interface AggregateCandidate {
   driver_id: number;

@@ -65,6 +65,14 @@
   - 业务代码**不写 `if driver.type == "guangya"`**——一律走工厂 + 协议
   - 上传流程的幂等判据（**同名 + 同大小 = 已同步**）、覆盖流程（删旧 → 确认消失 → 传新）、清本地的三重保护（仅 `uploaded`/`overwritten` + 大小一致 + `delete_after_upload` 显式开启）**与网盘无关**，别改
   - 契约由 `tests/unit/test_upload_base.py` + `tests/integration/test_upload_tasks_api.py` 固化
+- **数据同步配置里可直接新建云端目录**（2026-12-03 加入，`POST /api/upload-tasks/targets`）：
+  - 覆盖**两处** picker：「指定存储源」的云端目标目录 + 「网盘聚合」的目标子目录；**本地监听目录不提供**（那是容器内路径，不是网盘写入能力）
+  - 写能力走 **`UploadDriver.create_dir`**（与上传同一条能力声明，`UPLOADABLE_DRIVER_TYPES` 之外的类型 400）——不另开一套「建目录驱动」；构造上传客户端时**必须传 `on_token_refresh`**（光鸭 token 刷新要写回 DB）
+  - **一次只建一层**：名字不能含 `/`、`\`，不能是 `.` / `..`，长度上限 `MAX_DIR_NAME_LEN = 128`（单一真源 `app/domain/upload_types.py`，前端 `web/src/utils/dirName.ts` 镜像）；嵌套用逐层创建
+  - **同名复用、绝不生成副本**：驱动层 `fail_if_name_exist=True`，响应 `created=false` 带已有目录 id——`xxx(1)` 副本在云端是垃圾
+  - 交互：新建成功后**自动进入该目录**——「指定存储源」= 同时选中（`target_file_id` / `target_path` 同步更新）；聚合子目录 = 仅进入，仍需点「使用此目录」写 `aggregate_sub_path`
+  - 聚合模式的「新建目录」要求**主盘支持上传**（当前唯一光鸭满足）；不满足时按钮隐藏，仍可手填子路径（归拢引擎会逐层建目录）
+  - 契约由 `tests/integration/test_upload_tasks_api.py`（`TestCreateTargetDir`）+ `web/tests/dirName.test.ts` 固化
 - **清本地时，空目录一并删**（2026-11-03 加入，`app/services/upload_cleanup.py`）：
   - 勾了「同步成功后删除本地文件」= 「传走的东西本地不留痕」→ 文件删完后**向上递归删连续的空父目录**，直到监听根（**监听根本身永不删**）
   - **只用 `os.rmdir`，绝不用 `rmtree`**——`rmdir` 只能删空目录（非空必然 `ENOTEMPTY`），这是**内核级保证**，没有「先 list 再判断空」的 TOCTOU 窗口。`rmtree` 会递归删非空目录，是灾难性后果
