@@ -526,3 +526,181 @@ class TestAggregateSubPath:
         resp = await client.get("/api/upload-tasks/aggregate-targets")
         assert resp.status_code == 200
         assert resp.json()["groups"][0]["target_dir_id"] == "target-dir"
+
+
+class _FakeTargetUploader:
+    """假上传器：只实现「建目录」，转给内存假驱动。"""
+
+    def __init__(self, driver, *, fail: bool = False) -> None:
+        self._driver = driver
+        self._fail = fail
+        #: 收到的 ``(目录名, 父目录 id)``
+        self.calls: list[tuple[str, str]] = []
+
+    async def create_dir(self, name: str, parent_id: str = "") -> tuple[str, bool]:
+        """建一层目录（``fail=True`` 时模拟上游失败）。"""
+        self.calls.append((name, parent_id))
+        if self._fail:
+            from app.adapters.drivers.base import DriverError
+
+            raise DriverError("假建目录失败：上游拒绝", kind="unknown")
+        return await self._driver.create_dir(name, parent_id)
+
+
+@pytest.fixture
+def target_dir_clients(monkeypatch):
+    """把上传客户端工厂换成「假驱动 + 假上传器」（不连真网盘）。"""
+    from app.services import upload_driver_factory
+
+    from tests.unit.upload_fakes import FakeDriver
+
+    driver = FakeDriver()
+    uploader = _FakeTargetUploader(driver)
+
+    async def _build(*args, **kwargs):
+        return driver, uploader
+
+    monkeypatch.setattr(upload_driver_factory, "build_upload_clients", _build)
+    return driver, uploader
+
+
+class TestCreateTargetDir:
+    """``POST /api/upload-tasks/targets``（数据同步配置里新建云端目录）。"""
+
+    async def test_在指定父目录下新建(
+        self, client, db_session, target_dir_clients
+    ) -> None:
+        """新建成功：目录落在 parent 下，响应带回 id / 名字 / created。"""
+        driver, uploader = target_dir_clients
+        driver_id = await _add_driver(db_session)
+        parent_id = driver.add_dir("", "影视")
+
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={
+                "driver_id": driver_id,
+                "parent_id": parent_id,
+                "name": "  电影  ",
+            },
+        )
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["driver_id"] == driver_id
+        assert body["parent_id"] == parent_id
+        assert body["created"] is True
+        # 名字提交前被 trim 过
+        assert body["dir"]["name"] == "电影"
+        assert driver.dirs[parent_id]["电影"] == body["dir"]["id"]
+        # 父目录 id 原样传给驱动
+        assert uploader.calls == [("电影", parent_id)]
+
+    async def test_同名目录复用不生成副本(
+        self, client, db_session, target_dir_clients
+    ) -> None:
+        """同名已存在 → ``created=false`` + 同一个 id（不产生 ``(1)``）。"""
+        driver, _uploader = target_dir_clients
+        driver_id = await _add_driver(db_session)
+        payload = {"driver_id": driver_id, "parent_id": "", "name": "新目录"}
+
+        first = await client.post("/api/upload-tasks/targets", json=payload)
+        second = await client.post("/api/upload-tasks/targets", json=payload)
+
+        assert first.status_code == 200, first.text
+        assert second.status_code == 200, second.text
+        assert first.json()["created"] is True
+        assert second.json()["created"] is False
+        assert first.json()["dir"]["id"] == second.json()["dir"]["id"]
+        assert list(driver.dirs[""]) == ["新目录"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["   ", "a/b", "a\\b", ".", ".."],
+    )
+    async def test_目录名非法返回400(
+        self, client, db_session, target_dir_clients, name
+    ) -> None:
+        """空白 / 含斜杠 / 点目录 → 400（显式拒绝）。"""
+        driver_id = await _add_driver(db_session)
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": driver_id, "parent_id": "", "name": name},
+        )
+        assert resp.status_code == 400, resp.text
+
+    async def test_空目录名被请求校验拒绝(
+        self, client, db_session, target_dir_clients
+    ) -> None:
+        """空串在 API 边界被拒（422）——不进入服务层。"""
+        driver_id = await _add_driver(db_session)
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": driver_id, "parent_id": "", "name": ""},
+        )
+        assert resp.status_code == 422, resp.text
+
+    async def test_超长目录名被请求校验拒绝(
+        self, client, db_session, target_dir_clients
+    ) -> None:
+        """超过 128 字符 → 422（API 层防护）。"""
+        driver_id = await _add_driver(db_session)
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": driver_id, "parent_id": "", "name": "x" * 129},
+        )
+        assert resp.status_code == 422, resp.text
+
+    async def test_存储源不存在返回404(
+        self, client, db_session, target_dir_clients
+    ) -> None:
+        """未知存储源 → 404。"""
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": 999999, "parent_id": "", "name": "新目录"},
+        )
+        assert resp.status_code == 404, resp.text
+
+    async def test_不支持上传的存储源返回400(
+        self, client, db_session, target_dir_clients
+    ) -> None:
+        """只有 UPLOADABLE_DRIVER_TYPES 里的类型能建目录。"""
+        driver_id = await _add_driver(db_session, type="fake", name="只读盘")
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": driver_id, "parent_id": "", "name": "新目录"},
+        )
+        assert resp.status_code == 400, resp.text
+        assert "不支持上传" in resp.json()["detail"]
+
+    async def test_上游失败返回400(
+        self, client, db_session, monkeypatch
+    ) -> None:
+        """驱动建目录失败 → 400 + 上游原因（不伪装成功）。"""
+        from app.services import upload_driver_factory
+
+        from tests.unit.upload_fakes import FakeDriver
+
+        driver = FakeDriver()
+        uploader = _FakeTargetUploader(driver, fail=True)
+
+        async def _build(*args, **kwargs):
+            return driver, uploader
+
+        monkeypatch.setattr(
+            upload_driver_factory, "build_upload_clients", _build
+        )
+        driver_id = await _add_driver(db_session)
+        resp = await client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": driver_id, "parent_id": "", "name": "新目录"},
+        )
+        assert resp.status_code == 400, resp.text
+        assert "假建目录失败" in resp.json()["detail"]
+
+    async def test_需要登录(self, anon_client) -> None:
+        """未登录 → 401（与上传任务其它端点同一鉴权）。"""
+        resp = await anon_client.post(
+            "/api/upload-tasks/targets",
+            json={"driver_id": 1, "parent_id": "", "name": "新目录"},
+        )
+        assert resp.status_code == 401, resp.text

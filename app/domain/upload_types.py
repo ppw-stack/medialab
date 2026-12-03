@@ -21,4 +21,11 @@ from __future__ import annotations
 #: 面板可配 1-8（`le=8`）；设回 1 = 小通道串行（与大文件同款行为）。
 DEFAULT_UPLOAD_CONCURRENCY = 4
 
-__all__ = ["DEFAULT_UPLOAD_CONCURRENCY"]
+#: 新建云端目标目录时，目录名的最大长度。
+#:
+#: 服务层（:func:`app.services.upload_tasks.create_target_dir`）与 API
+#: 层（``POST /api/upload-tasks/targets``）共用；前端 ``web/src/utils/dirName.ts``
+#: 也镜像了这个上限（类型是手写的，无法自动共享）。
+MAX_DIR_NAME_LEN = 128
+
+__all__ = ["DEFAULT_UPLOAD_CONCURRENCY", "MAX_DIR_NAME_LEN"]

@@ -20,7 +20,7 @@ from app.core.logging import get_logger
 from app.core.timeutils import bj_now
 from app.db.models import UploadTask as UploadTaskRow
 from app.db.session import session_scope
-from app.domain.upload_types import DEFAULT_UPLOAD_CONCURRENCY
+from app.domain.upload_types import DEFAULT_UPLOAD_CONCURRENCY, MAX_DIR_NAME_LEN
 from app.services.upload_paths import PathGuardError, resolve_watch_dir
 from app.services.uploader import CONFLICT_KEEP_LARGER
 
@@ -624,6 +624,111 @@ async def browse_target_dirs(driver_id: int, parent_id: str = "") -> list[tuple[
     except DriverError as exc:
         raise UploadTaskError(str(exc), status_code=400, kind="upstream") from exc
     return [(e.remote_id, e.name) for e in entries if e.is_dir]
+
+
+def _normalize_dir_name(raw: str) -> str:
+    """校验并规范化「新建目录」的名字（**只允许一层**）。
+
+    Raises:
+        UploadTaskError: 名字非法（空 / 含分隔符 / ``.`` / ``..`` / 超长）。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        raise UploadTaskError("目录名不能为空", status_code=400, kind="invalid")
+    if "/" in text or "\\" in text:
+        raise UploadTaskError(
+            "目录名不能包含 / 或 \\（一次只能建一层）",
+            status_code=400,
+            kind="invalid",
+        )
+    if text in (".", ".."):
+        raise UploadTaskError(
+            "目录名不能是 . 或 ..", status_code=400, kind="invalid"
+        )
+    if len(text) > MAX_DIR_NAME_LEN:
+        raise UploadTaskError(
+            f"目录名太长（{len(text)} 字符，上限 {MAX_DIR_NAME_LEN}）",
+            status_code=400,
+            kind="invalid",
+        )
+    return text
+
+
+async def create_target_dir(
+    driver_id: int, parent_id: str, name: str
+) -> tuple[str, str, bool]:
+    """在目标网盘目录下**新建一层**子目录（已存在则复用）。
+
+    数据同步配置用：用户不该为了建一个目标文件夹先跑去网盘网页端。
+    写能力走 :class:`app.adapters.drivers.upload_base.UploadDriver` 协议
+    （``create_dir`` 是上传能力的一部分，按驱动类型声明——加新网盘时
+    前端零改动）。
+
+    Args:
+        driver_id: 存储源 id（必须支持上传）。
+        parent_id: 父目录 id；**留空 = 账号根目录**（光鸭的根 ``fileId``
+            就是空串）。
+        name: 目录名（**只允许一层**，不能含 ``/``）。
+
+    Returns:
+        ``(目录 id, 规范化后的名字, 是否新建)``——同名已存在时返回
+        ``created=False``，绝不生成 ``xxx(1)`` 副本。
+
+    Raises:
+        UploadTaskError: 存储源不存在（404）/ 不支持上传（400）/ 名字非法
+            （400）/ 上游调用失败（400）。
+    """
+    from app.adapters.drivers.base import DriverError
+    from app.adapters.drivers.upload_base import is_uploadable
+    from app.db.models import Driver
+    from app.services.driver_service import persist_guangya_credential
+    from app.services.upload_driver_factory import build_upload_clients
+
+    clean_name = _normalize_dir_name(name)
+    async with session_scope() as db:
+        driver_row = (
+            await db.execute(select(Driver).where(Driver.id == driver_id))
+        ).scalar_one_or_none()
+        if driver_row is None:
+            raise UploadTaskError(
+                f"存储源不存在：{driver_id}", status_code=404, kind="not_found"
+            )
+        if not is_uploadable(driver_row.type):
+            raise UploadTaskError(
+                f"该存储源不支持上传，无法新建目录（当前：{driver_row.type}）",
+                status_code=400,
+                kind="config",
+            )
+        driver_type = driver_row.type
+        credential = driver_row.credential
+        row_id = driver_row.id
+
+    async def _on_refresh(cred: Any) -> None:
+        await persist_guangya_credential(row_id, cred)
+
+    try:
+        _driver, uploader = await build_upload_clients(
+            driver_type, credential=credential, on_token_refresh=_on_refresh
+        )
+        dir_id, created = await uploader.create_dir(clean_name, str(parent_id or ""))
+    except DriverError as exc:
+        logger.warning(
+            "新建目标目录失败 driver_id=%s parent_id=%s name=%s：%s",
+            driver_id,
+            parent_id,
+            clean_name,
+            exc,
+        )
+        raise UploadTaskError(str(exc), status_code=400, kind="upstream") from exc
+    logger.info(
+        "新建目标目录 driver_id=%s parent_id=%s name=%s dir_id=%s created=%s",
+        driver_id,
+        parent_id,
+        clean_name,
+        dir_id,
+        created,
+    )
+    return str(dir_id), clean_name, bool(created)
 
 
 async def sync_task_now(task_id: int) -> dict[str, Any]:
