@@ -218,6 +218,10 @@ async def create_target_dir_route(payload: CreateTargetDirIn) -> dict[str, Any]:
 
     同名已存在时返回 ``created=false`` 与已有目录 id，**不会**生成
     ``xxx(1)`` 副本（驱动层 ``fail_if_name_exist``）。
+
+    Raises:
+        HTTPException: 404 存储源不存在；400 类型不支持上传、目录名非法
+            或上游驱动报错（错误信息透传自 service 层）。
     """
     try:
         dir_id, name, created = await upload_tasks.create_target_dir(

@@ -712,7 +712,22 @@ async def create_target_dir(
         )
         dir_id, created = await uploader.create_dir(clean_name, str(parent_id or ""))
     except DriverError as exc:
+        logger.warning(
+            "新建目标目录失败 driver_id=%s parent_id=%s name=%s：%s",
+            driver_id,
+            parent_id,
+            clean_name,
+            exc,
+        )
         raise UploadTaskError(str(exc), status_code=400, kind="upstream") from exc
+    logger.info(
+        "新建目标目录 driver_id=%s parent_id=%s name=%s dir_id=%s created=%s",
+        driver_id,
+        parent_id,
+        clean_name,
+        dir_id,
+        created,
+    )
     return str(dir_id), clean_name, bool(created)
 
 
