@@ -138,8 +138,10 @@ async def test_daily_upsert_concurrent_first_insert(db: None) -> None:
     回归保护：旧实现「先 SELECT 再 INSERT」在两个请求同时跨日首次采样时，
     两边都可能 SELECT 不到行、随后都 INSERT，后到者撞
     ``uq_site_user_data_daily_site_date`` 并把共用 session 的整批站点回滚。
-    原子 upsert 下由数据库串行化：先到者插入基线，后到者只更新 end /
-    sample_count，``start`` 保持先到者的值。
+    原子 upsert 下由数据库串行化：先到者插入基线，后到者走 DO UPDATE。
+    提交顺序可能与采样时间相反，因此首末值必须按 ``seen_at`` 维护：
+    08:00 的采样无论先落库还是后落库，都应是 ``start`` / ``first_seen_at``；
+    09:00 的采样都应是 ``end`` / ``last_seen_at``。
 
     注意：SQLite 单写者下两次写入实际串行落地，本用例保护的是「后到者走
     DO UPDATE」这条路径，不代表锁竞争下的重试行为已全面验证。
@@ -158,21 +160,21 @@ async def test_daily_upsert_concurrent_first_insert(db: None) -> None:
             )
         )
 
-    async def write(upload: int, seen_at: str) -> None:
+    async def write(upload: int, seeding_count: int, seen_at: str) -> None:
         async with session_scope() as session:
             await user_data._upsert_daily_snapshot(
                 session,
                 site_id,
                 upload=upload,
                 download=upload // 10,
-                seeding_count=1,
+                seeding_count=seeding_count,
                 seen_at=seen_at,
             )
 
     # 两个 session 同时争抢同一 (site_id, stat_date) 的首次插入。
     await asyncio.gather(
-        write(1000, "2026-12-09 08:00:00"),
-        write(2000, "2026-12-09 09:00:00"),
+        write(1000, 1, "2026-12-09 08:00:00"),
+        write(2000, 2, "2026-12-09 09:00:00"),
     )
 
     async with session_scope() as session:
@@ -185,13 +187,56 @@ async def test_daily_upsert_concurrent_first_insert(db: None) -> None:
             )
         ).scalar_one()
 
-    # 一次写入落在插入分支、另一次落在更新分支：start 与 end 恰好是两次
-    # 写入的值，sample_count 累加到 2，且不出现唯一键异常。
+    # 首末值必须由 seen_at 决定，而不是由哪次写入先落库决定。
     assert daily.sample_count == 2
-    assert {daily.upload_start, daily.upload_end} == {1000, 2000}
-    assert {daily.download_start, daily.download_end} == {100, 200}
-    assert daily.first_seen_at in {"2026-12-09 08:00:00", "2026-12-09 09:00:00"}
-    assert daily.last_seen_at in {"2026-12-09 08:00:00", "2026-12-09 09:00:00"}
+    assert daily.upload_start == 1000
+    assert daily.upload_end == 2000
+    assert daily.download_start == 100
+    assert daily.download_end == 200
+    assert daily.first_seen_at == "2026-12-09 08:00:00"
+    assert daily.last_seen_at == "2026-12-09 09:00:00"
+    assert daily.seeding_count == 2
+    # 日增量口径不会出现负数（start 必须早于 end）。
+    assert daily.upload_end - daily.upload_start == 1000
+
+
+async def test_daily_upsert_out_of_order_samples(db: None) -> None:
+    """晚采样先落库、早采样后落库：start / end 仍按 seen_at 归位。"""
+    site_id = await _add_site("s-out-of-order")
+
+    async def write(upload: int, seeding_count: int, seen_at: str) -> None:
+        async with session_scope() as session:
+            await user_data._upsert_daily_snapshot(
+                session,
+                site_id,
+                upload=upload,
+                download=upload // 10,
+                seeding_count=seeding_count,
+                seen_at=seen_at,
+            )
+
+    # 09:00 的采样先落库，08:00 的采样后落库（提交顺序与采样时间相反）。
+    await write(2000, 2, "2026-12-09 09:00:00")
+    await write(1000, 1, "2026-12-09 08:00:00")
+
+    async with session_scope() as session:
+        daily = (
+            await session.execute(
+                select(SiteUserDataDaily).where(
+                    SiteUserDataDaily.site_id == site_id,
+                    SiteUserDataDaily.stat_date == "2026-12-09",
+                )
+            )
+        ).scalar_one()
+
+    assert daily.sample_count == 2
+    assert daily.upload_start == 1000
+    assert daily.upload_end == 2000
+    assert daily.download_start == 100
+    assert daily.download_end == 200
+    assert daily.first_seen_at == "2026-12-09 08:00:00"
+    assert daily.last_seen_at == "2026-12-09 09:00:00"
+    assert daily.seeding_count == 2
 
 
 async def test_daily_traffic_stats_delta_rules(db: None) -> None:

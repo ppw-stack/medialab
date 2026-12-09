@@ -557,6 +557,9 @@ class SiteUserDataDaily(Base):
     - 当日后续采集更新 ``upload_end`` / ``download_end`` / ``seeding_count`` /
       ``last_seen_at`` 并累加 ``sample_count``
 
+    并发刷新时采样时间与提交顺序可能相反，故 start / end 按
+    ``first_seen_at`` / ``last_seen_at`` 时间戳维护，而不是按「谁先落库」。
+
     增量计算口径见 :func:`app.services.user_data_query.get_daily_traffic_stats`。
     """
 

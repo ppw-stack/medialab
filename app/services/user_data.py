@@ -36,7 +36,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import cast
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,8 +115,14 @@ async def _upsert_daily_snapshot(
     用 SQLite 的 ``INSERT ... ON CONFLICT DO UPDATE`` 做原子写入：并发刷新
     同一站同一天时由数据库串行化，不会像「先 SELECT 再 INSERT」那样在跨日
     首次采样时撞上 ``(site_id, stat_date)`` 唯一键——那会让共用同一 session
-    的整批站点一起回滚。``upload_start`` / ``download_start`` 只在首次插入
-    时写入，冲突更新时保持不变。
+    的整批站点一起回滚。
+
+    **首末值按 ``seen_at`` 而不是落地顺序维护**：两个刷新请求的采样时间可能
+    与提交顺序相反（先采样的请求后提交）。若只按「谁先落库」写 start，晚
+    采样者先落库时会被当成 start，导致 ``start > end``、日增量变负被钳成 0，
+    丢掉该站一天流量。故冲突更新时用时间戳比较：``first_seen_at`` /
+    ``upload_start`` / ``download_start`` 取更早的一次采样，``last_seen_at``
+    / ``upload_end`` / ``download_end`` / ``seeding_count`` 取更晚的一次。
     """
     stat_date = seen_at[:10]
     stmt = sqlite_insert(SiteUserDataDaily).values(
@@ -131,14 +137,44 @@ async def _upsert_daily_snapshot(
         first_seen_at=seen_at,
         last_seen_at=seen_at,
     )
+    existing_first = SiteUserDataDaily.first_seen_at
+    existing_last = SiteUserDataDaily.last_seen_at
+    incoming_is_earlier = stmt.excluded.first_seen_at < existing_first
+    incoming_is_later = stmt.excluded.last_seen_at > existing_last
     stmt = stmt.on_conflict_do_update(
         index_elements=["site_id", "stat_date"],
         set_={
-            "upload_end": stmt.excluded.upload_end,
-            "download_end": stmt.excluded.download_end,
-            "seeding_count": stmt.excluded.seeding_count,
+            # 更早的采样覆盖 start / first_seen_at，否则保持原值。
+            "upload_start": case(
+                (incoming_is_earlier, stmt.excluded.upload_start),
+                else_=SiteUserDataDaily.upload_start,
+            ),
+            "download_start": case(
+                (incoming_is_earlier, stmt.excluded.download_start),
+                else_=SiteUserDataDaily.download_start,
+            ),
+            "first_seen_at": case(
+                (incoming_is_earlier, stmt.excluded.first_seen_at),
+                else_=existing_first,
+            ),
+            # 更晚的采样覆盖 end / seeding_count / last_seen_at，否则保持原值。
+            "upload_end": case(
+                (incoming_is_later, stmt.excluded.upload_end),
+                else_=SiteUserDataDaily.upload_end,
+            ),
+            "download_end": case(
+                (incoming_is_later, stmt.excluded.download_end),
+                else_=SiteUserDataDaily.download_end,
+            ),
+            "seeding_count": case(
+                (incoming_is_later, stmt.excluded.seeding_count),
+                else_=SiteUserDataDaily.seeding_count,
+            ),
+            "last_seen_at": case(
+                (incoming_is_later, stmt.excluded.last_seen_at),
+                else_=existing_last,
+            ),
             "sample_count": func.coalesce(SiteUserDataDaily.sample_count, 0) + 1,
-            "last_seen_at": stmt.excluded.last_seen_at,
         },
     )
     await session.execute(stmt)
