@@ -2,6 +2,7 @@
 
 覆盖：
 - ``_upsert_user_data`` 同一天多次写入更新 ``upload_end`` / ``sample_count``，不覆盖 ``start``
+- 并发首次写入同一 ``(site_id, stat_date)`` 不撞唯一键（原子 upsert 回归保护）
 - 跨午夜连续日期增量口径（``当日 end - 前一日 end``）
 - 首日与停机断采恢复日增量口径（``当日 end - 当日 start``，避免首日为 0 或巨型尖峰）
 - 站点数值回退时增量钳位到 0（不出现负数）
@@ -11,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import httpx
@@ -128,6 +130,65 @@ async def test_upsert_user_data_tracks_daily_start_and_end(db: None) -> None:
     assert daily.sample_count == 2
     assert daily.first_seen_at == "2026-12-09 08:00:00"
     assert daily.last_seen_at == "2026-12-09 18:30:00"
+
+
+async def test_daily_upsert_concurrent_first_insert(db: None) -> None:
+    """并发首次写入同一 (site_id, stat_date) 不抛 IntegrityError。
+
+    回归保护：旧实现「先 SELECT 再 INSERT」在两个请求同时跨日首次采样时，
+    两边都可能 SELECT 不到行、随后都 INSERT，后到者撞
+    ``uq_site_user_data_daily_site_date`` 并把共用 session 的整批站点回滚。
+    原子 upsert 下由数据库串行化：先到者插入基线，后到者只更新 end /
+    sample_count，``start`` 保持先到者的值。
+    """
+    site_id = await _add_site("s-race")
+    # 预置 site_user_data，隔离 ``site_user_data.site_id`` 唯一键的竞争；
+    # 本用例只验证每日表的并发首次写入。
+    async with session_scope() as session:
+        session.add(
+            SiteUserData(
+                site_id=site_id,
+                upload=1000,
+                download=100,
+                seeding_count=1,
+                last_seen_at="2026-12-09 08:00:00",
+            )
+        )
+
+    async def write(upload: int, seen_at: str) -> None:
+        async with session_scope() as session:
+            await user_data._upsert_daily_snapshot(
+                session,
+                site_id,
+                upload=upload,
+                download=upload // 10,
+                seeding_count=1,
+                seen_at=seen_at,
+            )
+
+    # 两个 session 同时争抢同一 (site_id, stat_date) 的首次插入。
+    await asyncio.gather(
+        write(1000, "2026-12-09 08:00:00"),
+        write(2000, "2026-12-09 09:00:00"),
+    )
+
+    async with session_scope() as session:
+        daily = (
+            await session.execute(
+                select(SiteUserDataDaily).where(
+                    SiteUserDataDaily.site_id == site_id,
+                    SiteUserDataDaily.stat_date == "2026-12-09",
+                )
+            )
+        ).scalar_one()
+
+    # 一次写入落在插入分支、另一次落在更新分支：start 与 end 恰好是两次
+    # 写入的值，sample_count 累加到 2，且不出现唯一键异常。
+    assert daily.sample_count == 2
+    assert {daily.upload_start, daily.upload_end} == {1000, 2000}
+    assert {daily.download_start, daily.download_end} == {100, 200}
+    assert daily.first_seen_at in {"2026-12-09 08:00:00", "2026-12-09 09:00:00"}
+    assert daily.last_seen_at in {"2026-12-09 08:00:00", "2026-12-09 09:00:00"}
 
 
 async def test_daily_traffic_stats_delta_rules(db: None) -> None:
