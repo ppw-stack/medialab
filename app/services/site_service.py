@@ -31,7 +31,7 @@ from app.adapters.sites import resolve as resolve_site_adapter
 from app.adapters.sites.base import FeedItem, SiteHealth, SiteProfile
 from app.core.logging import get_logger
 from app.core.timeutils import bj_now_dt, parse_bj
-from app.db.models import Site, SiteUserData, TaskQueue, TorrentIndex
+from app.db.models import Site, SiteUserData, SiteUserDataDaily, TaskQueue, TorrentIndex
 from app.db.session import session_scope
 from app.services.errors import ServiceError
 from app.services.factory import AdapterFactory, get_factory, invalidate_site
@@ -504,10 +504,12 @@ async def update_site(
 async def delete_site(site_id: int) -> int:
     """删除站点（**级联清理**全部关联数据）。
 
-    关联数据三张表，全在**同一事务**里删（顺序：先子表后父表）：
+    关联数据四张表，全在**同一事务**里删（顺序：先子表后父表）：
 
     - ``torrent_index`` —— 该站的**拉取快照**（种子列表缓存）
     - ``site_user_data`` —— 该站的用户数据快照
+    - ``site_user_data_daily`` —— 该站的每日上传/下载量历史
+      （``site_user_data_daily.site_id`` → ``sites.id``）
     - ``task_queue`` —— 该站遗留的推送队列行（见下）
 
     **为什么级联而不是 409 拦住**（2026-10-23 改）：
@@ -576,6 +578,19 @@ async def delete_site(site_id: int) -> int:
             or 0
         )
 
+        # 2.5) 每日流量历史（site_user_data_daily.site_id → sites.id）
+        daily_count = int(
+            cast(
+                CursorResult[object],
+                await session.execute(
+                    delete(SiteUserDataDaily).where(
+                        SiteUserDataDaily.site_id == site_id
+                    )
+                ),
+            ).rowcount
+            or 0
+        )
+
         # 3) 该站的推送队列行（idem_key 前缀 = "add_torrent|{site_id}|"）
         #    payload 里的 index_id 不是外键，但 idem_key 里的 site_id 是
         #    ——SQLite 会复用被删行的 id，留着会让新站误命中老幂等键。
@@ -598,8 +613,8 @@ async def delete_site(site_id: int) -> int:
 
     # 审计：删数据不可恢复，记站点名 + 各表删除行数（AGENTS.md 要求）
     logger.warning(
-        "删除站点 %s（id=%d）：拉取索引 %d 条、用户数据 %d 条、队列任务 %d 条",
-        site_name, site_id, index_count, ud_count, queue_count,
+        "删除站点 %s（id=%d）：拉取索引 %d 条、用户数据 %d 条、每日历史 %d 条、队列任务 %d 条",
+        site_name, site_id, index_count, ud_count, daily_count, queue_count,
     )
     invalidate_site(site_id)
     return site_id

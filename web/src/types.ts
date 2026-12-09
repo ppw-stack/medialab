@@ -141,6 +141,71 @@ export interface Site {
   breaker_open: boolean;
 }
 
+/** 单站在某自然日的上传/下载量统计点（`GET /user-data/daily-stats`）。 */
+export interface DailyTrafficPoint {
+  date: string;
+  upload_delta: number;
+  download_delta: number;
+  upload_total: number | null;
+  download_total: number | null;
+  seeding_count: number | null;
+  has_data: boolean;
+}
+
+/** 单站在统计窗口内的每日流量序列。 */
+export interface SiteDailyTrafficSeries {
+  site_id: number;
+  site_name: string;
+  period_upload_delta: number;
+  period_download_delta: number;
+  latest_upload: number;
+  latest_download: number;
+  latest_seeding_count: number;
+  points: DailyTrafficPoint[];
+}
+
+/** 全站（或所选站）在统计窗口内的汇总指标。 */
+export interface DailyTrafficSummary {
+  total_upload_delta: number;
+  total_download_delta: number;
+  today_upload_delta: number;
+  today_download_delta: number;
+  total_upload: number;
+  total_download: number;
+  site_count: number;
+}
+
+/** 站点每日上传/下载量趋势响应（`GET /user-data/daily-stats`）。 */
+export interface DailyTrafficStatsResponse {
+  days: number;
+  start_date: string;
+  end_date: string;
+  dates: string[];
+  summary: DailyTrafficSummary;
+  sites: SiteDailyTrafficSeries[];
+}
+
+/** 趋势图单条渲染序列。 */
+export interface ChartSeriesItem {
+  name: string;
+  color: string;
+  data: (number | null)[];
+}
+
+/** 每日明细表行。 */
+export interface DailyDetailRow {
+  key: string;
+  date: string;
+  siteId: number;
+  siteName: string;
+  uploadDelta: number;
+  downloadDelta: number;
+  netDelta: number;
+  uploadTotal: number | null;
+  downloadTotal: number | null;
+  seedingCount: number | null;
+}
+
 /** 熔断中的站点摘要（`GET /scheduler/free-seed-status`）。 */
 export interface BreakerSiteItem {
   site_id: number;

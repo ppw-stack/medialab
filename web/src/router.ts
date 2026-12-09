@@ -52,6 +52,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import('./pages/TorrentIndex.vue'),
       },
       { path: 'cross-seed', name: 'cross-seed', component: () => import('./pages/CrossSeed.vue') },
+      {
+        path: 'site-stats',
+        name: 'site-stats',
+        component: () => import('./pages/SiteStatsPage.vue'),
+      },
 
       // -- 系统 --
       // 定时任务（辅种 / 媒体库两栏）与设置（环境变量）是**平级两个菜单**

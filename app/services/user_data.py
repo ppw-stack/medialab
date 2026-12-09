@@ -34,14 +34,16 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.sites.user_data import SiteUserSnapshot
 from app.core.logging import get_logger
 from app.core.timeutils import bj_now
-from app.db.models import Site, SiteUserData
+from app.db.models import Site, SiteUserData, SiteUserDataDaily
 from app.db.session import get_session_factory, session_scope
 from app.services.factory import AdapterFactory
 from app.services.scheduler import JobStep, JobStepItem, build_items
@@ -67,6 +69,8 @@ class _FetchResult:
     snapshot: SiteUserSnapshot | None
     #: 失败原因；``None`` = 没失败
     error: str | None = None
+    #: 抓取完成时刻（北京时间），即采样时刻；失败时可为 ``None``
+    seen_at: str | None = None
 
 
 async def _fetch_site(
@@ -83,33 +87,156 @@ async def _fetch_site(
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
         logger.warning("站点 %s 拉取用户数据失败：%s", site_row.name, reason)
-        return _FetchResult(site_row.id, site_row.name, None, reason)
-    return _FetchResult(site_row.id, site_row.name, snap, None)
+        return _FetchResult(
+            site_row.id,
+            site_row.name,
+            snapshot=None,
+            error=reason,
+            seen_at=bj_now(),
+        )
+    # 采样时刻在这里（抓取完成时）定格：不能等写库时再取 bj_now()。「全部
+    # 测连」并发抓取后统一在写循环里写库，若那时才打时间戳，先抓到的旧快照
+    # 可能拿到更晚的 seen_at，被当成当日 end，日增量变负钳成 0 并丢当天流量。
+    return _FetchResult(
+        site_row.id,
+        site_row.name,
+        snapshot=snap,
+        error=None,
+        seen_at=bj_now(),
+    )
 
 
-def _snapshot_payload(snap: SiteUserSnapshot) -> dict[str, object]:
-    """把快照转成 upsert 载荷。
-
-    """
+def _snapshot_payload(snap: SiteUserSnapshot, seen_at: str) -> dict[str, object]:
+    """把快照转成 upsert 载荷；``seen_at`` 是抓取完成时刻（采样时刻）。"""
     return {
         "upload": snap.upload,
         "download": snap.download,
         "seeding_count": snap.seeding_count,
-        "last_seen_at": bj_now(),
+        "last_seen_at": seen_at,
     }
+
+
+async def _upsert_daily_snapshot(
+    session: AsyncSession,
+    site_id: int,
+    *,
+    upload: int,
+    download: int,
+    seeding_count: int,
+    seen_at: str,
+) -> None:
+    """同步 upsert 当日（北京时间自然日）汇总行到 ``site_user_data_daily``。
+
+    用 SQLite 的 ``INSERT ... ON CONFLICT DO UPDATE`` 做原子写入：并发刷新
+    同一站同一天时由数据库串行化，不会像「先 SELECT 再 INSERT」那样在跨日
+    首次采样时撞上 ``(site_id, stat_date)`` 唯一键——那会让共用同一 session
+    的整批站点一起回滚。
+
+    **首末值按 ``seen_at`` 而不是落地顺序维护**：两个刷新请求的采样时间可能
+    与提交顺序相反（先采样的请求后提交）。若只按「谁先落库」写 start，晚
+    采样者先落库时会被当成 start，导致 ``start > end``、日增量变负被钳成 0，
+    丢掉该站一天流量。故冲突更新时用时间戳比较：``first_seen_at`` /
+    ``upload_start`` / ``download_start`` 取更早的一次采样，``last_seen_at``
+    / ``upload_end`` / ``download_end`` / ``seeding_count`` 取更晚的一次。
+    """
+    stat_date = seen_at[:10]
+    stmt = sqlite_insert(SiteUserDataDaily).values(
+        site_id=site_id,
+        stat_date=stat_date,
+        upload_start=upload,
+        download_start=download,
+        upload_end=upload,
+        download_end=download,
+        seeding_count=seeding_count,
+        sample_count=1,
+        first_seen_at=seen_at,
+        last_seen_at=seen_at,
+    )
+    existing_first = SiteUserDataDaily.first_seen_at
+    existing_last = SiteUserDataDaily.last_seen_at
+    incoming_is_earlier = stmt.excluded.first_seen_at < existing_first
+    incoming_is_later = stmt.excluded.last_seen_at > existing_last
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["site_id", "stat_date"],
+        set_={
+            # 更早的采样覆盖 start / first_seen_at，否则保持原值。
+            "upload_start": case(
+                (incoming_is_earlier, stmt.excluded.upload_start),
+                else_=SiteUserDataDaily.upload_start,
+            ),
+            "download_start": case(
+                (incoming_is_earlier, stmt.excluded.download_start),
+                else_=SiteUserDataDaily.download_start,
+            ),
+            "first_seen_at": case(
+                (incoming_is_earlier, stmt.excluded.first_seen_at),
+                else_=existing_first,
+            ),
+            # 更晚的采样覆盖 end / seeding_count / last_seen_at，否则保持原值。
+            "upload_end": case(
+                (incoming_is_later, stmt.excluded.upload_end),
+                else_=SiteUserDataDaily.upload_end,
+            ),
+            "download_end": case(
+                (incoming_is_later, stmt.excluded.download_end),
+                else_=SiteUserDataDaily.download_end,
+            ),
+            "seeding_count": case(
+                (incoming_is_later, stmt.excluded.seeding_count),
+                else_=SiteUserDataDaily.seeding_count,
+            ),
+            "last_seen_at": case(
+                (incoming_is_later, stmt.excluded.last_seen_at),
+                else_=existing_last,
+            ),
+            "sample_count": func.coalesce(SiteUserDataDaily.sample_count, 0) + 1,
+        },
+    )
+    await session.execute(stmt)
 
 
 async def _upsert_user_data(
     session: AsyncSession, site_id: int, payload: dict[str, object]
 ) -> None:
-    """把载荷 upsert 到 ``site_user_data``（site_id UNIQUE）。"""
-    stmt = select(SiteUserData).where(SiteUserData.site_id == site_id)
-    existing = (await session.execute(stmt)).scalar_one_or_none()
-    if existing is None:
-        session.add(SiteUserData(site_id=site_id, **payload))
-    else:
-        for k, v in payload.items():
-            setattr(existing, k, v)
+    """把载荷 upsert 到 ``site_user_data``（site_id UNIQUE）及每日历史表。
+
+    ``site_user_data`` 与每日表一样按 ``last_seen_at`` 时间戳维护：只有载荷
+    的采样时刻**不早于**已存值时才覆盖。批量刷新先并发抓取、后统一进写事务，
+    提交可能远晚于采样；若无条件覆盖，旧采样会把期间单站刷新写入的新快照
+    顶回去，使累计量与 ``last_seen_at`` 倒退，并与同日 ``site_user_data_daily``
+    的 ``upload_end`` / ``last_seen_at`` 分歧。
+
+    用 SQLite 原子 upsert（``DO UPDATE ... WHERE``）而非「先 SELECT 后
+    setattr」：既按时间戳过滤旧采样，也避免并发首次插入撞 ``site_id`` 唯一键。
+    """
+    seen_at = str(payload["last_seen_at"])
+    stmt = sqlite_insert(SiteUserData).values(
+        site_id=site_id,
+        upload=cast(int, payload["upload"]),
+        download=cast(int, payload["download"]),
+        seeding_count=cast(int, payload["seeding_count"]),
+        last_seen_at=seen_at,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["site_id"],
+        set_={
+            "upload": stmt.excluded.upload,
+            "download": stmt.excluded.download,
+            "seeding_count": stmt.excluded.seeding_count,
+            "last_seen_at": stmt.excluded.last_seen_at,
+            "updated_at": func.datetime("now", "+8 hours"),
+        },
+        where=stmt.excluded.last_seen_at >= SiteUserData.last_seen_at,
+    )
+    await session.execute(stmt)
+    await _upsert_daily_snapshot(
+        session,
+        site_id,
+        upload=cast(int, payload["upload"]),
+        download=cast(int, payload["download"]),
+        seeding_count=cast(int, payload["seeding_count"]),
+        seen_at=seen_at,
+    )
 
 
 async def refresh_site_by_id(
@@ -145,9 +272,11 @@ async def refresh_site_by_id(
         return False
 
     # 3) 短事务 upsert
+    # 成功结果必带采样时刻；兜底取当前时间只影响时间戳精度，不影响写入。
+    seen_at = result.seen_at or bj_now()
     async with session_scope() as session:
         await _upsert_user_data(
-            session, site_id, _snapshot_payload(result.snapshot)
+            session, site_id, _snapshot_payload(result.snapshot, seen_at)
         )
     return True
 
@@ -187,7 +316,7 @@ async def refresh_all_sites(factory: AdapterFactory) -> dict[str, object]:
     failed = 0
     skipped = 0
     failures: list[tuple[str, str]] = []
-    to_write: list[tuple[int, SiteUserSnapshot]] = []
+    to_write: list[tuple[int, SiteUserSnapshot, str]] = []
     # 逐站明细（前端「步骤卡片」展开后可见）——回答"哪个站没抓到 / 多少"
     site_items: list[JobStepItem] = []
     for res in results:
@@ -205,7 +334,7 @@ async def refresh_all_sites(factory: AdapterFactory) -> dict[str, object]:
             )
             continue
         ok += 1
-        to_write.append((res.site_id, res.snapshot))
+        to_write.append((res.site_id, res.snapshot, res.seen_at or bj_now()))
         detail = (
             f"上传 {res.snapshot.upload}，下载 {res.snapshot.download}，"
             f"做种 {res.snapshot.seeding_count}"
@@ -214,9 +343,9 @@ async def refresh_all_sites(factory: AdapterFactory) -> dict[str, object]:
 
     if to_write:
         async with session_scope() as session:
-            for site_id, snap in to_write:
+            for site_id, snap, seen_at in to_write:
                 await _upsert_user_data(
-                    session, site_id, _snapshot_payload(snap)
+                    session, site_id, _snapshot_payload(snap, seen_at)
                 )
 
     logger.info(

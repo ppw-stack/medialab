@@ -210,6 +210,7 @@ class DbBootstrap:
         """建表 + 跑迁移（幂等，每次启动调用）。"""
         from app.db.migrations import (
             backfill_discount_pct,
+            backfill_site_user_data_daily,
             backfill_upload_concurrency,
             delete_offline_env_settings,
             drop_obsolete_tables_once,
@@ -230,6 +231,7 @@ class DbBootstrap:
                 await conn.execute(text(stmt))
         logger.info("数据表已就绪")
         await backfill_discount_pct()
+        await backfill_site_user_data_daily()
         await backfill_upload_concurrency()
         await migrate_adapter_values()
         await delete_offline_env_settings()

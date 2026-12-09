@@ -40,6 +40,7 @@ __all__ = [
     "HOURLY_BONUS_COLUMNS",
     "OBSOLETE_TABLES",
     "backfill_discount_pct",
+    "backfill_site_user_data_daily",
     "backfill_upload_concurrency",
     "backup_and_drop_table",
     "delete_offline_env_settings",
@@ -519,4 +520,61 @@ async def delete_offline_env_settings() -> None:
                 result.rowcount,
                 "、".join(_OFFLINE_ENV_KEYS),
             )
+
+
+async def backfill_site_user_data_daily() -> int:
+    """将存量 ``site_user_data`` 快照按日幂等回填为 ``site_user_data_daily`` 基线。
+
+    仅对尚无对应 ``(site_id, stat_date)`` 行的站点写入一条基线快照
+    （``upload_start = upload_end = upload``），不会覆盖已有每日历史。
+    返回本次回填行数。
+    """
+    from sqlalchemy import select
+
+    from app.core.timeutils import bj_now
+    from app.db.models import SiteUserData, SiteUserDataDaily
+
+    factory = get_session_factory()
+    inserted = 0
+    async with factory() as session:
+        snaps = (await session.execute(select(SiteUserData))).scalars().all()
+        if not snaps:
+            return 0
+        existing_pairs: set[tuple[int, str]] = {
+            (int(r[0]), str(r[1]))
+            for r in (
+                await session.execute(
+                    select(SiteUserDataDaily.site_id, SiteUserDataDaily.stat_date)
+                )
+            ).all()
+        }
+        for snap in snaps:
+            seen_at = snap.last_seen_at or bj_now()
+            stat_date = seen_at[:10]
+            if len(stat_date) != 10:
+                seen_at = bj_now()
+                stat_date = seen_at[:10]
+            if (snap.site_id, stat_date) in existing_pairs:
+                continue
+            session.add(
+                SiteUserDataDaily(
+                    site_id=snap.site_id,
+                    stat_date=stat_date,
+                    upload_start=snap.upload,
+                    download_start=snap.download,
+                    upload_end=snap.upload,
+                    download_end=snap.download,
+                    seeding_count=snap.seeding_count,
+                    sample_count=1,
+                    first_seen_at=seen_at,
+                    last_seen_at=seen_at,
+                )
+            )
+            existing_pairs.add((snap.site_id, stat_date))
+            inserted += 1
+        if inserted:
+            await session.commit()
+            logger.info("已从 site_user_data 回填 %d 条每日流量基线", inserted)
+    return inserted
+
 
