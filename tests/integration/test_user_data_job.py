@@ -32,6 +32,7 @@ from app.adapters.sites.base import (
 from app.adapters.sites.user_data import SiteUserSnapshot
 from app.db.models import Site, SiteUserData
 from app.db.session import session_scope
+from app.services import user_data as user_data_mod
 from app.services.factory import AdapterFactory
 from app.services.user_data import refresh_all_sites
 from sqlalchemy import select
@@ -188,6 +189,32 @@ async def test_success_writes_snapshot(db: None, factory_with) -> None:
     assert row.download == 2000
     assert row.seeding_count == 3
     assert row.last_seen_at
+
+
+async def test_seen_at_captured_at_fetch_time(
+    db: None, factory_with, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """采样时间在抓取完成时定格，不在写库时重新取。
+
+    批量刷新先并发抓取、再统一进写事务；若写入时才调 ``bj_now()``，先抓到
+    的旧快照会拿到更晚的 ``seen_at``，被当成当日最后一次采样，日增量反而
+    变负被钳成 0（丢当天流量）。
+    """
+    await _add_sites("s1")
+    calls = 0
+
+    def fake_now() -> str:
+        nonlocal calls
+        calls += 1
+        # 第一次 = 抓取完成时；若写库阶段再取，会得到更晚的 09:00。
+        return "2026-12-09 08:00:00" if calls == 1 else "2026-12-09 09:00:00"
+
+    monkeypatch.setattr(user_data_mod, "bj_now", fake_now)
+    await refresh_all_sites(factory_with({"s1": "ok"}))
+
+    rows = await _rows()
+    assert rows[0].last_seen_at == "2026-12-09 08:00:00"
+    assert calls == 1, "写库阶段不应再调用 bj_now()，否则时间戳不是采样时刻"
 
 
 # ------------------------------------------------------------------ 失败

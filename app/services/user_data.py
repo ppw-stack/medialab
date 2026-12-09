@@ -69,6 +69,8 @@ class _FetchResult:
     snapshot: SiteUserSnapshot | None
     #: 失败原因；``None`` = 没失败
     error: str | None = None
+    #: 抓取完成时刻（北京时间），即采样时刻；失败时可为 ``None``
+    seen_at: str | None = None
 
 
 async def _fetch_site(
@@ -85,19 +87,32 @@ async def _fetch_site(
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
         logger.warning("站点 %s 拉取用户数据失败：%s", site_row.name, reason)
-        return _FetchResult(site_row.id, site_row.name, None, reason)
-    return _FetchResult(site_row.id, site_row.name, snap, None)
+        return _FetchResult(
+            site_row.id,
+            site_row.name,
+            snapshot=None,
+            error=reason,
+            seen_at=bj_now(),
+        )
+    # 采样时刻在这里（抓取完成时）定格：不能等写库时再取 bj_now()。「全部
+    # 测连」并发抓取后统一在写循环里写库，若那时才打时间戳，先抓到的旧快照
+    # 可能拿到更晚的 seen_at，被当成当日 end，日增量变负钳成 0 并丢当天流量。
+    return _FetchResult(
+        site_row.id,
+        site_row.name,
+        snapshot=snap,
+        error=None,
+        seen_at=bj_now(),
+    )
 
 
-def _snapshot_payload(snap: SiteUserSnapshot) -> dict[str, object]:
-    """把快照转成 upsert 载荷。
-
-    """
+def _snapshot_payload(snap: SiteUserSnapshot, seen_at: str) -> dict[str, object]:
+    """把快照转成 upsert 载荷；``seen_at`` 是抓取完成时刻（采样时刻）。"""
     return {
         "upload": snap.upload,
         "download": snap.download,
         "seeding_count": snap.seeding_count,
-        "last_seen_at": bj_now(),
+        "last_seen_at": seen_at,
     }
 
 
@@ -234,9 +249,11 @@ async def refresh_site_by_id(
         return False
 
     # 3) 短事务 upsert
+    # 成功结果必带采样时刻；兜底取当前时间只影响时间戳精度，不影响写入。
+    seen_at = result.seen_at or bj_now()
     async with session_scope() as session:
         await _upsert_user_data(
-            session, site_id, _snapshot_payload(result.snapshot)
+            session, site_id, _snapshot_payload(result.snapshot, seen_at)
         )
     return True
 
@@ -276,7 +293,7 @@ async def refresh_all_sites(factory: AdapterFactory) -> dict[str, object]:
     failed = 0
     skipped = 0
     failures: list[tuple[str, str]] = []
-    to_write: list[tuple[int, SiteUserSnapshot]] = []
+    to_write: list[tuple[int, SiteUserSnapshot, str]] = []
     # 逐站明细（前端「步骤卡片」展开后可见）——回答"哪个站没抓到 / 多少"
     site_items: list[JobStepItem] = []
     for res in results:
@@ -294,7 +311,7 @@ async def refresh_all_sites(factory: AdapterFactory) -> dict[str, object]:
             )
             continue
         ok += 1
-        to_write.append((res.site_id, res.snapshot))
+        to_write.append((res.site_id, res.snapshot, res.seen_at or bj_now()))
         detail = (
             f"上传 {res.snapshot.upload}，下载 {res.snapshot.download}，"
             f"做种 {res.snapshot.seeding_count}"
@@ -303,9 +320,9 @@ async def refresh_all_sites(factory: AdapterFactory) -> dict[str, object]:
 
     if to_write:
         async with session_scope() as session:
-            for site_id, snap in to_write:
+            for site_id, snap, seen_at in to_write:
                 await _upsert_user_data(
-                    session, site_id, _snapshot_payload(snap)
+                    session, site_id, _snapshot_payload(snap, seen_at)
                 )
 
     logger.info(
