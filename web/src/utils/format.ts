@@ -35,6 +35,13 @@ export function formatBytes(b: number, opts: FormatBytesOptions = {}): string {
   return text + ' ' + (units[idx] ?? '');
 }
 
+/** 格式化带正负号的字节增量（如 "+12.34 GB" / "-1.20 GB" / "0 B"）。 */
+export function formatSignedBytes(bytes: number, opts: FormatBytesOptions = {}): string {
+  if (bytes === 0) return '0 B';
+  const sign = bytes > 0 ? '+' : '-';
+  return `${sign}${formatBytes(Math.abs(bytes), opts)}`;
+}
+
 /**
  * 时间格式化（北京时间字符串原样展示）。
  *

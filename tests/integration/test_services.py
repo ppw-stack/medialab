@@ -28,6 +28,7 @@ from app.db.models import (
     DownloaderInstance,
     Site,
     SiteUserData,
+    SiteUserDataDaily,
     TaskQueue,
     TorrentIndex,
 )
@@ -106,17 +107,29 @@ async def test_site_get_not_found_404(db: None) -> None:
 
 
 async def test_site_delete_cascades_user_data(db: None, factory: AdapterFactory) -> None:
-    """删站点要连带删 site_user_data（否则 FK 约束 → IntegrityError → 500）。"""
+    """删站点要连带删 site_user_data 与 site_user_data_daily（否则 FK 约束 → 500）。"""
     site_id = await _add_site("todelete")
     async with session_scope() as session:
         session.add(SiteUserData(site_id=site_id, upload=1, download=2))
+        session.add(
+            SiteUserDataDaily(
+                site_id=site_id,
+                stat_date="2026-12-09",
+                upload_start=1,
+                download_start=2,
+                upload_end=10,
+                download_end=20,
+            )
+        )
         await session.flush()
 
     await site_service.delete_site(site_id)
 
     async with session_scope() as session:
         rows = (await session.execute(select(SiteUserData))).scalars().all()
+        daily_rows = (await session.execute(select(SiteUserDataDaily))).scalars().all()
         assert rows == []
+        assert daily_rows == []
 
 
 async def test_site_delete_cascades_torrent_index(db: None, factory: AdapterFactory) -> None:

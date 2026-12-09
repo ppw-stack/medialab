@@ -78,6 +78,7 @@ __all__ = [
     "Setting",
     "Site",
     "SiteUserData",
+    "SiteUserDataDaily",
     "TorrentIndex",
     "UploadTask",
 ]
@@ -546,6 +547,47 @@ class SiteUserData(Base):
     updated_at: Mapped[str] = mapped_column(
         String(32), default=_bj_now, onupdate=_bj_now
     )
+
+
+class SiteUserDataDaily(Base):
+    """站点用户数据每日快照（按北京时间自然日聚合，每站每天一行）。
+
+    每次刷新 ``site_user_data`` 时同步 upsert：
+    - 当日首次采集写 ``upload_start`` / ``download_start``（不变）及 ``end``
+    - 当日后续采集更新 ``upload_end`` / ``download_end`` / ``seeding_count`` /
+      ``last_seen_at`` 并累加 ``sample_count``
+
+    增量计算口径见 :func:`app.services.user_data_query.get_daily_traffic_stats`。
+    """
+
+    __tablename__ = "site_user_data_daily"
+    __table_args__ = (
+        UniqueConstraint(
+            "site_id", "stat_date", name="uq_site_user_data_daily_site_date"
+        ),
+        Index("ix_site_user_data_daily_date", "stat_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
+    #: 北京时间日期（YYYY-MM-DD）
+    stat_date: Mapped[str] = mapped_column(String(10))
+    #: 当日首次采集累计上传量（字节）
+    upload_start: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: 当日首次采集累计下载量（字节）
+    download_start: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: 当日最近一次采集累计上传量（字节）
+    upload_end: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: 当日最近一次采集累计下载量（字节）
+    download_end: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: 当日最近一次采集做种数
+    seeding_count: Mapped[int] = mapped_column(Integer, default=0)
+    #: 当日采集次数
+    sample_count: Mapped[int] = mapped_column(Integer, default=1)
+    #: 当日首次采集时间（北京时间）
+    first_seen_at: Mapped[str] = mapped_column(String(32), default=_bj_now)
+    #: 当日最近采集时间（北京时间）
+    last_seen_at: Mapped[str] = mapped_column(String(32), default=_bj_now)
 
 
 # ================================================================ 媒体库域

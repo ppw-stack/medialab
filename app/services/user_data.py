@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,7 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.sites.user_data import SiteUserSnapshot
 from app.core.logging import get_logger
 from app.core.timeutils import bj_now
-from app.db.models import Site, SiteUserData
+from app.db.models import Site, SiteUserData, SiteUserDataDaily
 from app.db.session import get_session_factory, session_scope
 from app.services.factory import AdapterFactory
 from app.services.scheduler import JobStep, JobStepItem, build_items
@@ -99,10 +100,49 @@ def _snapshot_payload(snap: SiteUserSnapshot) -> dict[str, object]:
     }
 
 
+async def _upsert_daily_snapshot(
+    session: AsyncSession,
+    site_id: int,
+    *,
+    upload: int,
+    download: int,
+    seeding_count: int,
+    seen_at: str,
+) -> None:
+    """同步 upsert 当日（北京时间自然日）汇总行到 ``site_user_data_daily``。"""
+    stat_date = seen_at[:10]
+    stmt = select(SiteUserDataDaily).where(
+        SiteUserDataDaily.site_id == site_id,
+        SiteUserDataDaily.stat_date == stat_date,
+    )
+    daily = (await session.execute(stmt)).scalar_one_or_none()
+    if daily is None:
+        session.add(
+            SiteUserDataDaily(
+                site_id=site_id,
+                stat_date=stat_date,
+                upload_start=upload,
+                download_start=download,
+                upload_end=upload,
+                download_end=download,
+                seeding_count=seeding_count,
+                sample_count=1,
+                first_seen_at=seen_at,
+                last_seen_at=seen_at,
+            )
+        )
+    else:
+        daily.upload_end = upload
+        daily.download_end = download
+        daily.seeding_count = seeding_count
+        daily.sample_count = (daily.sample_count or 0) + 1
+        daily.last_seen_at = seen_at
+
+
 async def _upsert_user_data(
     session: AsyncSession, site_id: int, payload: dict[str, object]
 ) -> None:
-    """把载荷 upsert 到 ``site_user_data``（site_id UNIQUE）。"""
+    """把载荷 upsert 到 ``site_user_data``（site_id UNIQUE）及每日历史表。"""
     stmt = select(SiteUserData).where(SiteUserData.site_id == site_id)
     existing = (await session.execute(stmt)).scalar_one_or_none()
     if existing is None:
@@ -110,6 +150,14 @@ async def _upsert_user_data(
     else:
         for k, v in payload.items():
             setattr(existing, k, v)
+    await _upsert_daily_snapshot(
+        session,
+        site_id,
+        upload=cast(int, payload["upload"]),
+        download=cast(int, payload["download"]),
+        seeding_count=cast(int, payload["seeding_count"]),
+        seen_at=str(payload["last_seen_at"]),
+    )
 
 
 async def refresh_site_by_id(

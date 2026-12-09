@@ -43,6 +43,7 @@ async def test_create_all_builds_expected_tables(db: None) -> None:
         "scheduler_job_settings",
         "scheduler_job_settings_backup",
         "site_user_data",
+        "site_user_data_daily",
         "cross_seed_snapshot",
         "cross_seed_orphan",
     }

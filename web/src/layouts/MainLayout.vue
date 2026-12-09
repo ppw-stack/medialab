@@ -21,6 +21,7 @@ import {
   ClusterOutlined,
   ControlOutlined,
   DashboardOutlined,
+  LineChartOutlined,
 } from '@ant-design/icons-vue';
 import { useAuthStore } from '../stores/auth';
 import { useResponsive } from '../composables/useResponsive';
@@ -90,6 +91,13 @@ const menuGroups = [
         label: '辅种统计',
         sub: '按下载器分组展示',
         iconColor: 'gold',
+      },
+      {
+        key: '/site-stats',
+        icon: LineChartOutlined,
+        label: '流量趋势',
+        sub: '每日上传下载统计',
+        iconColor: 'blue',
       },
     ],
   },
