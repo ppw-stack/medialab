@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import pathlib
 
 import pytest
@@ -201,20 +202,30 @@ async def test_seen_at_captured_at_fetch_time(
     变负被钳成 0（丢当天流量）。
     """
     await _add_sites("s1")
-    calls = 0
+    in_write = False
+    real_scope = user_data_mod.session_scope
+
+    @contextlib.asynccontextmanager
+    async def tracked_scope(*args: object, **kwargs: object):
+        nonlocal in_write
+        in_write = True
+        async with real_scope(*args, **kwargs) as session:  # type: ignore[arg-type]
+            yield session
 
     def fake_now() -> str:
-        nonlocal calls
-        calls += 1
-        # 第一次 = 抓取完成时；若写库阶段再取，会得到更晚的 09:00。
-        return "2026-12-09 08:00:00" if calls == 1 else "2026-12-09 09:00:00"
+        # 写事务开始后取时间得 09:00；抓取完成时取时间得 08:00。
+        # 旧实现在写事务里才调 bj_now()，因此会存成 09:00 而被本用例发现。
+        return "2026-12-09 09:00:00" if in_write else "2026-12-09 08:00:00"
 
+    # refresh_all_sites 的读阶段直接用 factory，只有写阶段走 session_scope，
+    # 故该标记精确对应「写事务已开始」。
+    monkeypatch.setattr(user_data_mod, "session_scope", tracked_scope)
     monkeypatch.setattr(user_data_mod, "bj_now", fake_now)
     await refresh_all_sites(factory_with({"s1": "ok"}))
 
     rows = await _rows()
+    assert in_write is True, "用例必须真正进入写事务，否则断言可能空转"
     assert rows[0].last_seen_at == "2026-12-09 08:00:00"
-    assert calls == 1, "写库阶段不应再调用 bj_now()，否则时间戳不是采样时刻"
 
 
 # ------------------------------------------------------------------ 失败
