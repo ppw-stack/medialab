@@ -31,7 +31,7 @@ from app.adapters.sites.base import (
     TorrentDetail,
 )
 from app.adapters.sites.user_data import SiteUserSnapshot
-from app.db.models import Site, SiteUserData
+from app.db.models import Site, SiteUserData, SiteUserDataDaily
 from app.db.session import session_scope
 from app.services import user_data as user_data_mod
 from app.services.factory import AdapterFactory
@@ -80,10 +80,16 @@ class _FakeUserAdapter(SiteAdapter):
             await asyncio.sleep(0)
             match self.mode:
                 case "ok":
+                    if self.state.snapshots:
+                        upload, download, seeding_count = (
+                            self.state.snapshots.pop(0)
+                        )
+                    else:
+                        upload, download, seeding_count = 1000, 2000, 3
                     return SiteUserSnapshot(
-                        upload=1000,
-                        download=2000,
-                        seeding_count=3,
+                        upload=upload,
+                        download=download,
+                        seeding_count=seeding_count,
                     )
                 case "none":
                     return None
@@ -120,11 +126,13 @@ class _FakeUserAdapter(SiteAdapter):
 
 
 class _SharedState:
-    """跨适配器实例共享的并发计数。"""
+    """跨适配器实例共享的并发计数与快照序列。"""
 
     def __init__(self) -> None:
         self.concurrent = 0
         self.max_concurrent = 0
+        #: 按调用顺序取用的快照（空则用默认值）
+        self.snapshots: list[tuple[int, int, int]] = []
 
 
 @pytest.fixture
@@ -226,6 +234,61 @@ async def test_seen_at_captured_at_fetch_time(
     rows = await _rows()
     assert in_write is True, "用例必须真正进入写事务，否则断言可能空转"
     assert rows[0].last_seen_at == "2026-12-09 08:00:00"
+
+
+async def test_seen_at_stamped_inside_fetch_site(
+    db: None, factory_with, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """时刻必须在 ``_fetch_site`` 内打点，而非聚合循环或写事务里。
+
+    仅断言「写事务内不调 ``bj_now()``」不足以区分实现：把取时刻挪回
+    ``refresh_all_sites`` 的聚合循环（写事务开始前）同样能骗过它，而那正是
+    「全部抓完后统一打时间戳、旧快照拿到更晚 seen_at」的原始故障点。
+    """
+    await _add_sites("s1")
+    factory = factory_with({"s1": "ok"})
+    monkeypatch.setattr(
+        user_data_mod, "bj_now", lambda: "2026-12-09 08:00:00"
+    )
+    async with session_scope() as session:
+        site_row = (await session.execute(select(Site))).scalar_one()
+
+    result = await user_data_mod._fetch_site(factory, site_row)
+
+    assert result.snapshot is not None
+    assert result.seen_at == "2026-12-09 08:00:00"
+
+
+async def test_older_sample_does_not_regress(
+    db: None, factory_with, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧采样后落库：快照表不倒退，每日行首末按 seen_at 归位。"""
+    await _add_sites("s1")
+    factory = factory_with({"s1": "ok"})
+    stamps = iter(["2026-12-09 08:00:00", "2026-12-09 06:00:00"])
+    monkeypatch.setattr(user_data_mod, "bj_now", lambda: next(stamps))
+
+    # 新采样先写：08:00，累计上传 2000。
+    factory._test_state.snapshots.append((2000, 300, 5))
+    await refresh_all_sites(factory)
+    # 旧采样后写：06:00，累计上传 1000，不得把已有新值顶回去。
+    factory._test_state.snapshots.append((1000, 100, 1))
+    await refresh_all_sites(factory)
+
+    async with session_scope() as session:
+        row = (await session.execute(select(SiteUserData))).scalar_one()
+        daily = (await session.execute(select(SiteUserDataDaily))).scalar_one()
+
+    # 快照表保留最新采样。
+    assert row.upload == 2000
+    assert row.last_seen_at == "2026-12-09 08:00:00"
+    # 每日行按 seen_at 归位：start 取旧采样、end 保持新采样。
+    assert daily.sample_count == 2
+    assert daily.upload_start == 1000
+    assert daily.upload_end == 2000
+    assert daily.upload_start <= daily.upload_end
+    assert daily.first_seen_at == "2026-12-09 06:00:00"
+    assert daily.last_seen_at == "2026-12-09 08:00:00"
 
 
 # ------------------------------------------------------------------ 失败

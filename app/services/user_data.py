@@ -198,21 +198,44 @@ async def _upsert_daily_snapshot(
 async def _upsert_user_data(
     session: AsyncSession, site_id: int, payload: dict[str, object]
 ) -> None:
-    """把载荷 upsert 到 ``site_user_data``（site_id UNIQUE）及每日历史表。"""
-    stmt = select(SiteUserData).where(SiteUserData.site_id == site_id)
-    existing = (await session.execute(stmt)).scalar_one_or_none()
-    if existing is None:
-        session.add(SiteUserData(site_id=site_id, **payload))
-    else:
-        for k, v in payload.items():
-            setattr(existing, k, v)
+    """把载荷 upsert 到 ``site_user_data``（site_id UNIQUE）及每日历史表。
+
+    ``site_user_data`` 与每日表一样按 ``last_seen_at`` 时间戳维护：只有载荷
+    的采样时刻**不早于**已存值时才覆盖。批量刷新先并发抓取、后统一进写事务，
+    提交可能远晚于采样；若无条件覆盖，旧采样会把期间单站刷新写入的新快照
+    顶回去，使累计量与 ``last_seen_at`` 倒退，并与同日 ``site_user_data_daily``
+    的 ``upload_end`` / ``last_seen_at`` 分歧。
+
+    用 SQLite 原子 upsert（``DO UPDATE ... WHERE``）而非「先 SELECT 后
+    setattr」：既按时间戳过滤旧采样，也避免并发首次插入撞 ``site_id`` 唯一键。
+    """
+    seen_at = str(payload["last_seen_at"])
+    stmt = sqlite_insert(SiteUserData).values(
+        site_id=site_id,
+        upload=cast(int, payload["upload"]),
+        download=cast(int, payload["download"]),
+        seeding_count=cast(int, payload["seeding_count"]),
+        last_seen_at=seen_at,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["site_id"],
+        set_={
+            "upload": stmt.excluded.upload,
+            "download": stmt.excluded.download,
+            "seeding_count": stmt.excluded.seeding_count,
+            "last_seen_at": stmt.excluded.last_seen_at,
+            "updated_at": func.datetime("now", "+8 hours"),
+        },
+        where=stmt.excluded.last_seen_at >= SiteUserData.last_seen_at,
+    )
+    await session.execute(stmt)
     await _upsert_daily_snapshot(
         session,
         site_id,
         upload=cast(int, payload["upload"]),
         download=cast(int, payload["download"]),
         seeding_count=cast(int, payload["seeding_count"]),
-        seen_at=str(payload["last_seen_at"]),
+        seen_at=seen_at,
     )
 
 
