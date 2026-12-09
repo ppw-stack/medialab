@@ -16,6 +16,7 @@
   - 新增表 `site_user_data_daily`（`app/db/models.py:SiteUserDataDaily`）：按北京时间自然日记录每站每日首次与最近一次累计上传/下载量快照；删除站点时同事务级联清理；启动时自动从 `site_user_data` 幂等回填当日基线。
   - 新增端点 `GET /api/v1/user-data/daily-stats?days=30&site_id=...`：返回统计窗口内的连续日期序列、全站汇总指标（周期/今日上传下载增量、当前累计总量）及各站每日增量/累计总量数据点。`days` 限制 `1..365`；指定不存在的 `site_id` 返回 **404**；既有 `GET /api/v1/user-data/trends` 保持不变。
   - 面板：辅种域新增「流量趋势」（`/site-stats`）页面，基于 ECharts 提供每日增量 / 累计总量切换、全站汇总 / 分站对比视图及每日明细表。
+  - **发布 / 回滚（Rollout & Rollback）**：无开关，随镜像一次性生效。升级后首次启动即在 `DbBootstrap.create_all` 早期自动建表并执行 `backfill_site_user_data_daily()`——按 `(site_id, stat_date)` 幂等可重入、跳过已有行、不覆盖存量，不锁表、不停机、无需人工脚本。回滚旧镜像时该表与回填数据保留无害（旧代码不读取）；确需清理须先导出留档再 `DROP TABLE site_user_data_daily;`（会丢失每日历史，且下次启动会按当次 `site_user_data` 快照重新回填当日基线）。
 
 - **数据同步配置支持新建云端目录**（向后兼容增量，无破坏面）：
   - 新增端点 `POST /api/upload-tasks/targets`：在目标网盘目录下**新建一层**

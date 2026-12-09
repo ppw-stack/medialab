@@ -172,6 +172,10 @@ async def get_daily_traffic_stats(
       ``delta = max(0, 当日 end - 前一日 end)``（无缝包含跨午夜增量）
     - 若该站为首日或前一日缺失（停机恢复首日）：
       ``delta = max(0, 当日 end - 当日 start)``（避免首日全 0 或恢复日尖峰）
+
+    :raises ServiceError: ``days`` 不在 1~365 之间（400）、``end_date`` 不是
+        合法的 ``YYYY-MM-DD`` 日期（400），或指定的 ``site_id`` 站点不存在
+        （404）时抛出。
     """
     if days < 1 or days > 365:
         raise ServiceError("days 必须在 1 到 365 之间", status=400)

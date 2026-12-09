@@ -32,6 +32,15 @@ async def api_client(
     app_settings: AppSettings, db: None
 ) -> AsyncIterator[httpx.AsyncClient]:
     """已登录的完整应用 API 客户端。"""
+    # 凭据来自测试配置（conftest 的 ``app_settings`` fixture），不在代码里
+    # 重复口令字面量。**必须在 lifespan 前读取**：启动流程会把明文
+    # ``web_password`` 就地升级为 PBKDF2 哈希。
+    username = app_settings.web_username
+    password = (
+        app_settings.web_password.get_secret_value()
+        if app_settings.web_password is not None
+        else ""
+    )
     app = create_app(app_settings)
     await dispose_db()
     async with (
@@ -43,7 +52,7 @@ async def api_client(
     ):
         resp = await c.post(
             "/api/v1/auth/login",
-            json={"username": "tester", "password": "test-pass-123"},
+            json={"username": username, "password": password},
         )
         assert resp.status_code == 200, resp.text
         yield c

@@ -22,6 +22,8 @@ router = APIRouter(prefix="/user-data", dependencies=[Depends(require_session)])
 
 
 class DailyTrafficPointOut(BaseModel):
+    """单个自然日的上传/下载变化数据点。"""
+
     date: str
     upload_delta: int
     download_delta: int
@@ -32,6 +34,8 @@ class DailyTrafficPointOut(BaseModel):
 
 
 class SiteDailyTrafficSeriesOut(BaseModel):
+    """单个站点在统计窗口内的每日流量序列与周期汇总。"""
+
     site_id: int
     site_name: str
     period_upload_delta: int
@@ -43,6 +47,8 @@ class SiteDailyTrafficSeriesOut(BaseModel):
 
 
 class DailyTrafficSummaryOut(BaseModel):
+    """统计窗口内的全站汇总指标（周期/今日增量与当前累计总量）。"""
+
     total_upload_delta: int
     total_download_delta: int
     today_upload_delta: int
@@ -53,6 +59,8 @@ class DailyTrafficSummaryOut(BaseModel):
 
 
 class DailyTrafficStatsOut(BaseModel):
+    """``GET /user-data/daily-stats`` 的响应体：日期序列、汇总与各站数据。"""
+
     days: int
     start_date: str
     end_date: str

@@ -504,10 +504,12 @@ async def update_site(
 async def delete_site(site_id: int) -> int:
     """删除站点（**级联清理**全部关联数据）。
 
-    关联数据三张表，全在**同一事务**里删（顺序：先子表后父表）：
+    关联数据四张表，全在**同一事务**里删（顺序：先子表后父表）：
 
     - ``torrent_index`` —— 该站的**拉取快照**（种子列表缓存）
     - ``site_user_data`` —— 该站的用户数据快照
+    - ``site_user_data_daily`` —— 该站的每日上传/下载量历史
+      （``site_user_data_daily.site_id`` → ``sites.id``）
     - ``task_queue`` —— 该站遗留的推送队列行（见下）
 
     **为什么级联而不是 409 拦住**（2026-10-23 改）：

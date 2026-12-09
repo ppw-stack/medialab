@@ -8,6 +8,7 @@ import { formatSignedBytes } from '../src/utils/format.ts';
 import {
   buildDailyDetailRows,
   buildTrafficChartSeries,
+  escapeHtml,
   formatShortDate,
 } from '../src/utils/trafficStats.ts';
 
@@ -135,6 +136,44 @@ void describe('buildTrafficChartSeries', () => {
     deepEqual(second.data, [null, 650, 700]);
   });
 
+  void it('汇总 + 累计模式在某站缺行日输出 null，避免伪造累计下跌', () => {
+    const hdwing = SAMPLE_STATS.sites[0];
+    const mteam = SAMPLE_STATS.sites[1];
+    if (!hdwing || !mteam) throw new Error('expected 2 sites');
+    const stats: DailyTrafficStatsResponse = {
+      ...SAMPLE_STATS,
+      days: 2,
+      dates: ['2026-12-08', '2026-12-09'],
+      sites: [
+        { ...hdwing, points: hdwing.points.slice(1) },
+        {
+          ...mteam,
+          points: [
+            {
+              date: '2026-12-08',
+              upload_delta: 0,
+              download_delta: 0,
+              upload_total: null,
+              download_total: null,
+              seeding_count: null,
+              has_data: false,
+            },
+            ...mteam.points.slice(2),
+          ],
+        },
+      ],
+    };
+    const series = buildTrafficChartSeries(stats, {
+      mode: 'total',
+      scope: 'aggregate',
+      metric: 'upload',
+    });
+    const [first] = series;
+    if (!first) throw new Error('expected series');
+    // 12-08 只有 hdwing 有数，mteam 缺行 → 汇总累计断开；12-09 两站齐全。
+    deepEqual(first.data, [null, 3000]);
+  });
+
   void it('分站对比模式按所选指标拆分站点序列', () => {
     const series = buildTrafficChartSeries(SAMPLE_STATS, {
       mode: 'delta',
@@ -170,6 +209,11 @@ void describe('formatting helpers', () => {
     equal(formatSignedBytes(0), '0 B');
     equal(formatSignedBytes(1024), '+1.00 KB');
     equal(formatSignedBytes(-2048), '-2.00 KB');
+  });
+
+  void it('escapeHtml 转义 HTML 敏感字符，防止 tooltip XSS', () => {
+    equal(escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
+    equal(escapeHtml(`a&b"c'd`), 'a&amp;b&quot;c&#39;d');
   });
 
   void it('formatShortDate 截取月日部分', () => {

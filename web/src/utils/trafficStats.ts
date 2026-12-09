@@ -25,10 +25,29 @@ export const TRAFFIC_PALETTE: readonly string[] = [
 export const UPLOAD_COLOR = '#16a34a';
 export const DOWNLOAD_COLOR = '#3b82f6';
 
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+/**
+ * HTML 转义：ECharts 的 HTML tooltip 会以 innerHTML 渲染，站点名等用户可
+ * 编辑文本必须转义后再拼接，避免存储型 XSS。
+ */
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch] ?? ch);
+}
+
 /**
  * 构建图表序列：
  * - `aggregate`（汇总模式）：展示「上传量」与「下载量」两条对比序列（支持全站或单站）
  * - `by_site`（分站对比模式）：按所选指标（上传或下载）为每个站点生成一条序列
+ *
+ * 累计模式（`total`）下，某日只要有站点缺行，汇总序列该日即为 `null`
+ * （断开折线），避免用部分站点的累计值伪造出「累计量下跌」。
  */
 export function buildTrafficChartSeries(
   stats: DailyTrafficStatsResponse,
@@ -51,9 +70,13 @@ export function buildTrafficChartSeries(
       let uSum = 0;
       let dSum = 0;
       let anyData = false;
+      let anyMissing = false;
       for (const site of sites) {
         const pt = site.points[i];
-        if (!pt?.has_data) continue;
+        if (!pt?.has_data) {
+          anyMissing = true;
+          continue;
+        }
         anyData = true;
         if (opts.mode === 'delta') {
           uSum += pt.upload_delta;
@@ -63,7 +86,9 @@ export function buildTrafficChartSeries(
           dSum += pt.download_total ?? 0;
         }
       }
-      if (opts.mode === 'total' && !anyData) {
+      // 累计模式：任何一站缺行都会让汇总累计量凭空下跌再跳回。该日整体
+      // 输出 null 断开折线，而不是把缺行站点静默跳过。
+      if (opts.mode === 'total' && (anyMissing || !anyData)) {
         uploadData.push(null);
         downloadData.push(null);
       } else {

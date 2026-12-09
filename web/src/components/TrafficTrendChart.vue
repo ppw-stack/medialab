@@ -12,7 +12,7 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { formatBytes } from '../utils/format';
-import { formatShortDate, type TrafficChartType } from '../utils/trafficStats';
+import { escapeHtml, formatShortDate, type TrafficChartType } from '../utils/trafficStats';
 import type { ChartSeriesItem } from '../types';
 
 echarts.use([
@@ -56,7 +56,7 @@ function formatTooltipContent(params: unknown): string {
   const first = list[0] as Record<string, unknown> | undefined;
   const rawDate = typeof first?.axisValue === 'string' ? first.axisValue : '';
   const lines: string[] = [
-    `<div style="font-weight:600;margin-bottom:6px;color:#1a1815">${rawDate}</div>`,
+    `<div style="font-weight:600;margin-bottom:6px;color:#1a1815">${escapeHtml(rawDate)}</div>`,
   ];
 
   for (const raw of list) {
@@ -68,8 +68,8 @@ function formatTooltipContent(params: unknown): string {
     const formatted = typeof val === 'number' && Number.isFinite(val) ? formatBytes(val) : '无数据';
     lines.push(
       `<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;line-height:1.7">` +
-        `<span>${marker}${name}</span>` +
-        `<span style="font-family:var(--font-mono);font-weight:600">${formatted}</span>` +
+        `<span>${marker}${escapeHtml(name)}</span>` +
+        `<span style="font-family:var(--font-mono);font-weight:600">${escapeHtml(formatted)}</span>` +
         `</div>`,
     );
   }

@@ -36,7 +36,8 @@ import asyncio
 from dataclasses import dataclass
 from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.sites.user_data import SiteUserSnapshot
@@ -109,34 +110,38 @@ async def _upsert_daily_snapshot(
     seeding_count: int,
     seen_at: str,
 ) -> None:
-    """同步 upsert 当日（北京时间自然日）汇总行到 ``site_user_data_daily``。"""
+    """同步 upsert 当日（北京时间自然日）汇总行到 ``site_user_data_daily``。
+
+    用 SQLite 的 ``INSERT ... ON CONFLICT DO UPDATE`` 做原子写入：并发刷新
+    同一站同一天时由数据库串行化，不会像「先 SELECT 再 INSERT」那样在跨日
+    首次采样时撞上 ``(site_id, stat_date)`` 唯一键——那会让共用同一 session
+    的整批站点一起回滚。``upload_start`` / ``download_start`` 只在首次插入
+    时写入，冲突更新时保持不变。
+    """
     stat_date = seen_at[:10]
-    stmt = select(SiteUserDataDaily).where(
-        SiteUserDataDaily.site_id == site_id,
-        SiteUserDataDaily.stat_date == stat_date,
+    stmt = sqlite_insert(SiteUserDataDaily).values(
+        site_id=site_id,
+        stat_date=stat_date,
+        upload_start=upload,
+        download_start=download,
+        upload_end=upload,
+        download_end=download,
+        seeding_count=seeding_count,
+        sample_count=1,
+        first_seen_at=seen_at,
+        last_seen_at=seen_at,
     )
-    daily = (await session.execute(stmt)).scalar_one_or_none()
-    if daily is None:
-        session.add(
-            SiteUserDataDaily(
-                site_id=site_id,
-                stat_date=stat_date,
-                upload_start=upload,
-                download_start=download,
-                upload_end=upload,
-                download_end=download,
-                seeding_count=seeding_count,
-                sample_count=1,
-                first_seen_at=seen_at,
-                last_seen_at=seen_at,
-            )
-        )
-    else:
-        daily.upload_end = upload
-        daily.download_end = download
-        daily.seeding_count = seeding_count
-        daily.sample_count = (daily.sample_count or 0) + 1
-        daily.last_seen_at = seen_at
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["site_id", "stat_date"],
+        set_={
+            "upload_end": stmt.excluded.upload_end,
+            "download_end": stmt.excluded.download_end,
+            "seeding_count": stmt.excluded.seeding_count,
+            "sample_count": func.coalesce(SiteUserDataDaily.sample_count, 0) + 1,
+            "last_seen_at": stmt.excluded.last_seen_at,
+        },
+    )
+    await session.execute(stmt)
 
 
 async def _upsert_user_data(

@@ -164,25 +164,36 @@ const detailColumns: ColumnType<DailyDetailRow>[] = [
 async function loadSites() {
   try {
     sites.value = await api.get<Site[]>('/sites');
-  } catch {
-    /* ignore */
+  } catch (err) {
+    message.error(`加载站点列表失败：${errMsg(err)}`);
   }
 }
 
+/** 请求序号：只有最新一次请求的响应/错误才允许写入状态，避免旧响应覆盖新结果。 */
+let statsRequestSeq = 0;
+
 async function loadStats() {
+  const requestSeq = ++statsRequestSeq;
   loading.value = true;
   try {
     const params = new URLSearchParams({ days: String(days.value) });
     if (selectedSiteId.value !== undefined) {
       params.set('site_id', String(selectedSiteId.value));
     }
-    stats.value = await api.get<DailyTrafficStatsResponse>(
+    const result = await api.get<DailyTrafficStatsResponse>(
       `/user-data/daily-stats?${params.toString()}`,
     );
+    if (requestSeq === statsRequestSeq) {
+      stats.value = result;
+    }
   } catch (err) {
-    message.error(`加载流量趋势失败：${errMsg(err)}`);
+    if (requestSeq === statsRequestSeq) {
+      message.error(`加载流量趋势失败：${errMsg(err)}`);
+    }
   } finally {
-    loading.value = false;
+    if (requestSeq === statsRequestSeq) {
+      loading.value = false;
+    }
   }
 }
 
