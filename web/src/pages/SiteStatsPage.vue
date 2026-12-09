@@ -173,6 +173,8 @@ async function loadSites() {
 let statsRequestSeq = 0;
 
 async function loadStats() {
+  // 序号代表「发起顺序」：必须在任何 await 之前自增；后续重构不要把它
+  // 挪进 try 或在前面插入 await，否则旧请求的响应会重新覆盖新结果。
   const requestSeq = ++statsRequestSeq;
   loading.value = true;
   try {

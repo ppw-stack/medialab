@@ -140,6 +140,9 @@ async def test_daily_upsert_concurrent_first_insert(db: None) -> None:
     ``uq_site_user_data_daily_site_date`` 并把共用 session 的整批站点回滚。
     原子 upsert 下由数据库串行化：先到者插入基线，后到者只更新 end /
     sample_count，``start`` 保持先到者的值。
+
+    注意：SQLite 单写者下两次写入实际串行落地，本用例保护的是「后到者走
+    DO UPDATE」这条路径，不代表锁竞争下的重试行为已全面验证。
     """
     site_id = await _add_site("s-race")
     # 预置 site_user_data，隔离 ``site_user_data.site_id`` 唯一键的竞争；
