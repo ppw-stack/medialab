@@ -116,6 +116,8 @@ async def run_scrape_metadata(
             root,
             type(exc).__name__,
             exc,
+            # JSON 日志模式会把这些并入结构化字段，便于按 cause 统计频次
+            extra={"root": str(root), "cause": type(exc).__name__},
         )
         root_exists = False
     if not root_exists:
