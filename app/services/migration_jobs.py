@@ -29,7 +29,7 @@ from app.core.logging import get_logger
 from app.core.timeutils import format_bj, parse_bj
 from app.db.models import Driver, MigrationPausedJob
 from app.db.session import session_scope
-from app.services import migration
+from app.services import migration, scan_trigger
 from app.services.migration import MigrationError
 
 logger = get_logger(__name__)
@@ -393,6 +393,12 @@ async def _run_job(job: MigrationJob) -> None:
             logger.info("迁移任务 %s 完成", job.id)
         else:
             logger.info("迁移任务 %s 结束（状态=%s）", job.id, job.state)
+        if job.success > 0:
+            scan_trigger.schedule_auto_scan(
+                job.params.target_driver_id,
+                reason="迁移任务落盘",
+                debounce_sec=scan_trigger.BATCH_DEBOUNCE_SEC,
+            )
     except asyncio.CancelledError:
         job.state = STATE_CANCELLED
         job.log("任务被取消")

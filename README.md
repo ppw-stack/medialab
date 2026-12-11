@@ -84,6 +84,7 @@ domain → core → db → adapters → services → api
 | `AGENTS.md` | AI / 协作者行为规范 |
 | `docs/architecture-debt.md` | **架构债清单**：2026-10-21 全代码审查的发现 |
 | `docs/merge-strmmanger.md` | **合并 strmmanger 的方案与实施记录** |
+| `docs/product-blueprint.md` | **产品目标与业务流程蓝图**：双域收敛目标、端到端流水线与衔接改造基准 |
 
 ## 快速开始
 

@@ -545,6 +545,7 @@ async def _sync_group_locked(
         master_credential = master.credential
         root_id = str(group.target_dir_id)
         group_name = group.name
+        synced_before = result.synced
 
     rows = await _load_processable_rows(
         group_id, include_failed=include_failed
@@ -681,6 +682,14 @@ async def _sync_group_locked(
             )
     finally:
         await watcher.close()
+        if result.synced > synced_before:
+            from app.services import scan_trigger
+
+            scan_trigger.schedule_auto_scan(
+                master_id,
+                reason=f"聚合组「{group_name}」归拢完成",
+                debounce_sec=scan_trigger.BATCH_DEBOUNCE_SEC,
+            )
 
 
 # --------------------------------------------------------------------------

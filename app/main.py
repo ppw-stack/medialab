@@ -298,6 +298,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.dav_enabled:
             await dav_auditor.close()
         await watch_manager.stop_all()
+        from app.services import scan_trigger
+
+        scan_trigger.cancel_all()
         # 租约必须在 dispose_db() 之前释放——释放要写 DB；且要先停心跳。
         instance_lease = getattr(app.state, "instance_lease", None)
         if instance_lease is not None:

@@ -85,6 +85,9 @@ def app_settings(settings: AppSettings) -> Iterator[AppSettings]:
     isolated = settings.model_copy(deep=True)
     set_settings(isolated)
     yield isolated
+    from app.services import scan_trigger
+
+    scan_trigger.cancel_all()
     set_settings(None)
 
 

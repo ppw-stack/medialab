@@ -42,26 +42,26 @@ const { isMobile } = useResponsive();
 const drawerOpen = ref(false);
 
 /**
- * 侧边栏菜单（**两个业务域 + 一个「系统」组，两级菜单**）。
+ * 侧边栏菜单（按 `docs/product-blueprint.md` 的业务流程收敛为四组两级菜单）。
  *
- * 一级 = 业务域（辅种 / 媒体库 / 系统），可点击展开/收起；
- * 二级 = 各域的叶子页面。
+ * 一级 = 业务流程分组：
+ * - `pt`       —— PT 养号（资源获取、下载看护与空间自治）
+ * - `pipeline` —— 入库流水线（整理刮削 → 上云同步 → 聚合归拢 / 迁移）
+ * - `library`  —— 媒体库与基建（STRM 播放、健康监控与存储/WebDAV/签名）
+ * - `system`   —— 系统（定时任务与环境变量）
  *
- * 自动展开行为：当前路由所在的一级组始终展开，另一组可手动收起/展开。
- * 切换路由时强制展开目标组（避免点了二级菜单但一级是收起的）。
+ * 二级 = 各环节叶子页面（所有既有路由 URL 保持不变）。
  *
- * 2026-11-22 拆出「系统」组：**定时任务**（`/scheduler`，按业务域分成
- * 「辅种」「媒体库」两栏）与**设置**（`/settings`，环境变量配置）是两种
- * 不同的事，此前挤在辅种域的「设置」页两个 tab 里——找调度得先进「设置」。
- * 现在它们是平级菜单，且不再属于辅种域（调度管的是全应用的作业）。
+ * 自动展开行为：当前路由所在的一级组始终展开，其余组可手动收起/展开。
+ * 切换路由时自动展开目标组（避免点了二级菜单但一级是收起的）。
  *
  * 媒体库域的「签名密钥」用 /media-settings（避免与 /settings 撞名，
  * 且它是域内配置，不是部署级设置）。
  */
 const menuGroups = [
   {
-    key: 'seed',
-    title: '辅种',
+    key: 'pt',
+    title: 'PT 养号',
     icon: SafetyOutlined,
     items: [
       {
@@ -72,11 +72,11 @@ const menuGroups = [
         iconColor: 'violet',
       },
       {
-        key: '/downloaders',
-        icon: ApiOutlined,
-        label: '下载器与任务',
-        sub: '实例 / 实时任务',
-        iconColor: 'green',
+        key: '/site-stats',
+        icon: LineChartOutlined,
+        label: '流量趋势',
+        sub: '每日上传下载统计',
+        iconColor: 'blue',
       },
       {
         key: '/torrent-index',
@@ -86,46 +86,46 @@ const menuGroups = [
         iconColor: 'amber',
       },
       {
+        key: '/downloaders',
+        icon: ApiOutlined,
+        label: '下载器与任务',
+        sub: '实例 / 实时任务',
+        iconColor: 'green',
+      },
+      {
         key: '/cross-seed',
         icon: SafetyOutlined,
         label: '辅种统计',
-        sub: '按下载器分组展示',
+        sub: '巡检 / 空间 / 孤儿',
         iconColor: 'gold',
-      },
-      {
-        key: '/site-stats',
-        icon: LineChartOutlined,
-        label: '流量趋势',
-        sub: '每日上传下载统计',
-        iconColor: 'blue',
       },
     ],
   },
   {
-    key: 'media',
-    title: '媒体库',
-    icon: DatabaseFilled,
+    key: 'pipeline',
+    title: '入库流水线',
+    icon: ClusterOutlined,
     items: [
       {
-        key: '/drivers',
-        icon: DatabaseFilled,
-        label: '存储源',
-        sub: '网盘账号',
-        iconColor: 'violet',
+        key: '/scrape',
+        icon: FileImageOutlined,
+        label: '整理与刮削',
+        sub: '源目录 → 规范结构 + NFO',
+        iconColor: 'purple',
+      },
+      {
+        key: '/uploads',
+        icon: UploadOutlined,
+        label: '数据同步',
+        sub: '本地 → 网盘双通道',
+        iconColor: 'green',
       },
       {
         key: '/aggregate',
         icon: ClusterOutlined,
         label: '网盘聚合',
-        sub: '主盘 + 副盘缓冲',
+        sub: '主盘 + 副盘归拢',
         iconColor: 'gold',
-      },
-      {
-        key: '/library',
-        icon: FolderOpenOutlined,
-        label: '媒体库',
-        sub: 'STRM 条目',
-        iconColor: 'blue',
       },
       {
         key: '/migrations',
@@ -134,21 +134,34 @@ const menuGroups = [
         sub: '光鸭 → 光鸭',
         iconColor: 'amber',
       },
+    ],
+  },
+  {
+    key: 'library',
+    title: '媒体库与基建',
+    icon: DatabaseFilled,
+    items: [
       {
-        key: '/scrape',
-        icon: FileImageOutlined,
-        label: '整理与刮削',
-        sub: '下载 → 媒体库 → NFO',
-        iconColor: 'purple',
+        key: '/library',
+        icon: FolderOpenOutlined,
+        label: '媒体库',
+        sub: 'STRM 条目与中转',
+        iconColor: 'blue',
       },
       {
-        key: '/uploads',
-        icon: UploadOutlined,
-        label: '数据同步',
-        sub: '本地 → 网盘',
-        iconColor: 'green',
+        key: '/health',
+        icon: HeartOutlined,
+        label: '健康监控',
+        sub: '断链检查与自愈',
+        iconColor: 'red',
       },
-      { key: '/health', icon: HeartOutlined, label: '健康监控', sub: '断链检查', iconColor: 'red' },
+      {
+        key: '/drivers',
+        icon: DatabaseFilled,
+        label: '存储源',
+        sub: '网盘账号',
+        iconColor: 'violet',
+      },
       {
         key: '/dav-users',
         icon: CloudUploadOutlined,
@@ -196,11 +209,11 @@ const activeMenu = computed(() => allItems.value.find((m) => m.key === route.pat
 
 /**
  * 当前路由所属的一级组 key（用于自动展开）。
- * '/' 属于辅种域（重定向到 `/sites`）。
+ * '/' 重定向到 `/sites`，属于 `pt` 组。
  */
 function groupOfPath(path: string): string {
   const group = menuGroups.find((g) => g.items.some((it) => it.key === path));
-  return group?.key ?? 'seed';
+  return group?.key ?? 'pt';
 }
 
 /** 展开的一级组 key 列表。初始展开当前路由所在组。 */
