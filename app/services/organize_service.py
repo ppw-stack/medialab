@@ -175,7 +175,8 @@ async def _record_history(
     SQLite 视 NULL 互不相等，唯一约束挡不住并发的 ``(source_path, NULL)``
     重复写；所以读取用 ``scalars().all()`` 取首条并清掉多余行——用
     ``scalar_one_or_none()`` 命中多行会抛 ``MultipleResultsFound``，
-    让整个整理作业失败，而不只是重试这个文件。
+    让整个整理作业失败，而不只是重试这个文件。加 ``order_by(id)`` 让
+    「保留哪一条」可预期（否则返回顺序没有契约，审计日志会随机）。
     """
     from app.core.timeutils import bj_now
 
@@ -186,7 +187,11 @@ async def _record_history(
         else:
             cond.append(OrganizeHistory.target_path == target_path)
         rows = (
-            await session.execute(select(OrganizeHistory).where(*cond))
+            await session.execute(
+                select(OrganizeHistory)
+                .where(*cond)
+                .order_by(OrganizeHistory.id)
+            )
         ).scalars().all()
         row = rows[0] if rows else None
         for duplicate in rows[1:]:

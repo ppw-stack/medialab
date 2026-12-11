@@ -128,6 +128,23 @@ async def test_organize_history_dedupe_key_widening_keeps_rows(
             )
         )
 
+    # 新表上索引两侧都要对：状态索引重建成功、复合唯一约束在位
+    async with engine.begin() as conn:
+        index_rows = (
+            await conn.execute(text("PRAGMA index_list(organize_history)"))
+        ).all()
+        index_cols: dict[str, list[str]] = {}
+        for row in index_rows:
+            cols = [
+                str(col[2])
+                for col in (
+                    await conn.execute(text(f'PRAGMA index_info("{row[1]}")'))
+                ).all()
+            ]
+            index_cols[str(row[1])] = cols
+    assert "idx_organize_history_status" in index_cols
+    assert ["source_path", "target_path"] in index_cols.values(), index_cols
+
     await db_bootstrap.create_all()  # 幂等：暂存表已消费，不再动表
 
     async with session_scope() as session:

@@ -287,6 +287,10 @@ class DbBootstrap:
 
         返回 ``True`` 表示有待搬运的暂存表。全程幂等：暂存表已存在
         （上次启动中途崩溃）时直接进入搬运阶段。
+
+        ⚠️ RENAME 与 DROP INDEX **必须在同一个事务里**：中途崩溃若留下
+        「暂存表已存在 + 显式索引还在」的中间态，续跑路径会直接返回
+        ``True``，不再有机会删索引，``create_all`` 会一直撞同名索引。
         """
         engine = get_engine()
         async with engine.begin() as conn:
@@ -336,6 +340,7 @@ class DbBootstrap:
                     # DDL 事务回滚且重命名已提交 → 每次启动都失败（崩溃循环）。
                     # 先删显式索引；``origin != 'c'`` 的隐式索引（UNIQUE 约束）
                     # 不能 DROP，且 RENAME 时名字已跟着表走，不会冲突。
+                    dropped: list[str] = []
                     for idx in (
                         await conn.execute(
                             text(
@@ -348,9 +353,11 @@ class DbBootstrap:
                             await conn.execute(
                                 text(f'DROP INDEX IF EXISTS "{idx[1]}"')
                             )
+                            dropped.append(str(idx[1]))
                     logger.info(
                         "organize_history 判重键待扩展为 (source_path, target_path)，"
-                        "已暂存旧表"
+                        "已暂存旧表；已删除显式索引：%s",
+                        dropped or "无",
                     )
                     return True
             # 没有任何单列唯一索引：要么已是新结构，要么被人手工改过。
@@ -420,9 +427,14 @@ class DbBootstrap:
                 await conn.execute(text("SELECT COUNT(*) FROM organize_history"))
             ).scalar_one()
             if staged_count != copied_count:
+                # 可能是老表里自带重复判重键（INSERT OR IGNORE 去重，属正常），
+                # 也可能是写入冲突——两种都要求人工核对，故保留暂存表。
+                # 搬完即 DROP（同一事务提交），正常不会出现「搬一半崩」的残留，
+                # 因此这条 warning 一旦出现就是需要介入的信号，不是自愈路径。
                 logger.warning(
                     "organize_history 判重键扩展未完成：暂存表 %s 有 %d 行，"
-                    "新表仅 %d 行，保留暂存表待下次启动重试",
+                    "新表 organize_history 仅 %d 行；可能是重复判重键被去重，"
+                    "也可能是写入冲突，请人工核对后手工 DROP 暂存表",
                     stage,
                     staged_count,
                     copied_count,

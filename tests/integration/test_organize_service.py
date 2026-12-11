@@ -406,17 +406,35 @@ async def test_record_history_merges_duplicate_null_target_rows(db) -> None:
     from sqlalchemy import select
 
     async with session_scope() as session:
-        # SQLite 视 NULL 互不相等，唯一约束挡不住这两行
-        for _ in range(2):
-            session.add(
-                OrganizeHistory(
-                    source_path="/src/dup.mkv",
-                    target_path=None,
-                    action="copy",
-                    status="failed",
-                    error="旧错误",
-                )
+        # SQLite 视 NULL 互不相等，唯一约束挡不住这两行；error 不同才能
+        # 验证「保留首条（id 最小）而非随机一条」。
+        session.add(
+            OrganizeHistory(
+                source_path="/src/dup.mkv",
+                target_path=None,
+                action="copy",
+                status="failed",
+                error="旧错误 A",
             )
+        )
+        session.add(
+            OrganizeHistory(
+                source_path="/src/dup.mkv",
+                target_path=None,
+                action="copy",
+                status="failed",
+                error="旧错误 B",
+            )
+        )
+    async with session_scope() as session:
+        first_id = (
+            await session.execute(
+                select(OrganizeHistory.id)
+                .where(OrganizeHistory.source_path == "/src/dup.mkv")
+                .order_by(OrganizeHistory.id)
+            )
+        ).scalars().first()
+    assert first_id is not None
 
     await _record_history(
         source_path="/src/dup.mkv",
@@ -443,6 +461,7 @@ async def test_record_history_merges_duplicate_null_target_rows(db) -> None:
             ).scalars()
         )
     assert len(rows) == 1, "重复的失败记录应被合并成一条"
+    assert rows[0].id == first_id, "应保留 id 最小的那条，顺序可预期"
     assert rows[0].error == "新错误"
 
 
