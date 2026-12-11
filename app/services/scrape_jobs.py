@@ -77,6 +77,10 @@ async def run_scrape_metadata(
 ) -> dict[str, Any]:
     """刮削作业入口（支持全局作业与多任务覆盖参数）。
 
+    :param library_root: 媒体库根目录；``None`` 时回落全局配置。
+    :param policy: 刮削产物覆盖策略；``None`` 时回落全局运行时参数。
+    :param ignore_global_switch: 为 ``True`` 时跳过「启用刮削」全局开关
+        （多任务调度已经由任务自身的启停控制）。
     :return: ``{"summary": str, "steps": [JobStep]}``
     """
     steps: list[JobStep] = []
@@ -98,7 +102,15 @@ async def run_scrape_metadata(
             "summary": "未配置本地媒体库目录，刮削不可用",
             "steps": [JobStep("刮削", "skip", None, "未配置本地媒体库目录")],
         }
-    if not root.is_dir():
+    # 媒体库根通常是 NAS / CIFS 挂载点：同步 stat 一旦挂载卡死会阻塞事件循环，
+    # 面板与健康检查一起假死。改为线程里执行并加超时（AGENTS.md 2026-11-06 事故）。
+    try:
+        root_exists = await asyncio.wait_for(
+            asyncio.to_thread(root.is_dir), timeout=5.0
+        )
+    except (TimeoutError, OSError):
+        root_exists = False
+    if not root_exists:
         return {
             "summary": f"媒体库目录不存在或不可访问：{root}",
             "steps": [JobStep("刮削", "fail", 0, f"目录不存在：{root}")],

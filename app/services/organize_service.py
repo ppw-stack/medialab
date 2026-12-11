@@ -122,13 +122,22 @@ def _source_dirs() -> list[Path]:
 # ------------------------------------------------------------------ 历史
 
 
-async def _organized_source_paths() -> set[str]:
-    """已整理过的源文件路径（status != failed——失败的允许重试）。"""
+async def _organized_source_paths(root: Path) -> set[str]:
+    """指定媒体库根下已整理过的源文件路径（status != failed——失败的允许重试）。
+
+    判重必须带上目标库：同一源目录可以同时整理到多个目标库（例如
+    ``/downloads`` → ``/lib/movies`` 与 ``/downloads`` → ``/lib/tv``），
+    只按源路径去重会让后跑的任务把文件当成「已整理」静默跳过，
+    另一个目标库永远收不到文件。
+    """
+    prefix = str(root).rstrip("/") + "/"
     async with session_scope() as session:
         rows = (
             await session.execute(
                 select(OrganizeHistory.source_path).where(
                     OrganizeHistory.status != OrganizeStatus.FAILED,
+                    OrganizeHistory.target_path.is_not(None),
+                    OrganizeHistory.target_path.startswith(prefix),
                 )
             )
         ).scalars()
@@ -581,7 +590,7 @@ async def run_organize(
         }
 
     effective_action = action if action is not None else _action()
-    done_paths = await _organized_source_paths()
+    done_paths = await _organized_source_paths(root)
     service = ScrapeService()
     items: list[JobStepItem] = []
     ok_count = 0

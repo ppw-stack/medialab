@@ -34,15 +34,18 @@
 
 ### Removed (BREAKING CHANGE)
 
-- **下线「迁移」（光鸭 → 光鸭手动搬家）功能与页面**：
+- **下线「迁移」（光鸭 → 光鸭手动搬家）功能与页面**
+  （受影响调用方：调用 `/api/migrations/*` 的外部脚本、依赖 `resume_paused_migrations` 的运维巡检、收藏 `/migrations` 书签的用户；迁移步骤见本节末）：
   - 移除后端端点 `/api/migrations/*`（`sources` / `targets` / `run` / `jobs` / `cancel` / `resume`）及服务模块 `migration.py`、`migration_jobs.py`、`migration_link_cache.py`；
   - 移除定时作业 `resume_paused_migrations`（迁移额度续传）及 `MigrationPausedJob` ORM 模型（既有 `migration_paused_jobs` 表保留无害，不破坏回滚）；
   - 移除前端「迁移」（`/migrations`）页面与侧边栏入口；
-  - 共享底层 `app/services/migration_pipeline.py` 保留供「网盘聚合」继续复用；日常多账号缓冲归拢统一走「网盘聚合」（`/aggregate`），一次性命令行存量搬家可使用 `scripts/fetch_guangya_links.py` + `scripts/submit_guangya_links.py`。
+  - 共享底层 `app/services/migration_pipeline.py` 保留供「网盘聚合」继续复用；日常多账号缓冲归拢统一走「网盘聚合」（`/aggregate`）。
+  - **迁移步骤（升级镜像前完成）**：① 外部脚本改走「网盘聚合」的 `/aggregate` 接口；② 一次性存量搬家改用 `scripts/fetch_guangya_links.py` + `scripts/submit_guangya_links.py`（本版本已修复其导入，可直接运行）；③ 删除依赖 `resume_paused_migrations` 的巡检/告警项；④ `/migrations` 书签失效属预期，改用「整理与刮削」页。
 
 ### Versioning & Deprecation
 
 - **语义化版本影响：major**——移除了公开端点 `/api/migrations/*` 与定时作业 `resume_paused_migrations`。
+- **弃用时间线：无兼容期**——旧端点自本次发布起立即 404，调用方须在升级镜像前完成上述迁移步骤；端点与作业名的行为对照见 [3.0.0] 的「旧作业名的端点行为」与 [2.0.0] 的状态码语义说明。
 
 ## [3.1.0] - 2026-11-26
 

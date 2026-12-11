@@ -13,6 +13,7 @@ from app.services.scheduler import JobStep, scheduler_center
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+# 与 tests/conftest.py 的 web_token 测试夹具一致，不是真实凭据。
 TOKEN = "test-token-32-chars-abcdefgh"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 

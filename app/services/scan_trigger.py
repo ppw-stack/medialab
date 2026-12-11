@@ -33,8 +33,148 @@ DEFAULT_DEBOUNCE_SEC = 30.0
 #: 批处理作业（全量同步 / 聚合归拢 / 迁移）结束后的防抖窗口（秒）
 BATCH_DEBOUNCE_SEC = 5.0
 
-#: driver_id → 待触发的防抖计时任务
-_PENDING: dict[int, asyncio.Task[None]] = {}
+class _ScanDebouncer:
+    """按 ``driver_id`` 维护防抖计时任务。
+
+    状态封装在实例里（而不是模块级可变字典），多个任务并发时互不干扰，
+    测试也可以各自持有实例、无需手工清理全局状态。
+    """
+
+    def __init__(self) -> None:
+        self._pending: dict[int, asyncio.Task[None]] = {}
+
+    def schedule(
+        self,
+        driver_id: int,
+        *,
+        reason: str,
+        debounce_sec: float,
+    ) -> bool:
+        """为指定存储源预约一次防抖扫描；重复调用会重置计时器。"""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+
+        existing = self._pending.pop(driver_id, None)
+        if existing is not None and not existing.done():
+            existing.cancel()
+
+        delay = max(0.0, float(debounce_sec))
+        task = asyncio.create_task(
+            self._fire(driver_id, reason=reason, debounce_sec=delay),
+            name=f"auto-scan-{driver_id}",
+        )
+        self._pending[driver_id] = task
+        logger.debug(
+            "预约 STRM 自动扫描：driver_id=%d delay=%.1fs reason=%s",
+            driver_id,
+            delay,
+            reason,
+        )
+        return True
+
+    def pending_driver_ids(self) -> set[int]:
+        """处于防抖等待中的 driver_id 集合（测试 / 诊断用）。"""
+        return {did for did, task in self._pending.items() if not task.done()}
+
+    def cancel_all(self) -> None:
+        """取消所有待触发的自动扫描任务（停机 / 测试清理用）。"""
+        tasks = list(self._pending.values())
+        self._pending.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+
+    async def _fire(
+        self,
+        driver_id: int,
+        *,
+        reason: str,
+        debounce_sec: float,
+    ) -> None:
+        """等待防抖窗口结束，校验资格并启动扫描任务。"""
+        current = asyncio.current_task()
+        try:
+            if debounce_sec > 0:
+                await asyncio.sleep(debounce_sec)
+
+            # 若当前已有扫描在跑，等待它结束后再补扫一次（避免漏掉扫描期间新落盘的文件）
+            running = await scan_jobs.find_running(driver_id)
+            if (
+                running is not None
+                and running.task is not None
+                and not running.task.done()
+            ):
+                try:
+                    await asyncio.shield(running.task)
+                except asyncio.CancelledError:
+                    # 本防抖任务自身被取消 → 向上抛；在途扫描被用户取消 → 继续补扫
+                    if current is not None and current.cancelling():
+                        raise
+                except Exception as exc:
+                    # 等待在途扫描失败不应阻断补扫，但必须留痕，别静默吞异常
+                    logger.warning(
+                        "等待在途扫描结束失败，继续补扫（driver_id=%d）：%s",
+                        driver_id,
+                        exc,
+                    )
+
+            # 二次确认：若此时又有新的扫描占住了（例如用户刚手动点了一次），不再重叠启动
+            if await scan_jobs.find_running(driver_id) is not None:
+                logger.debug("driver_id=%d 已有扫描在途，跳过本次自动触发", driver_id)
+                return
+
+            async with session_scope() as db:
+                row = (
+                    await db.execute(select(Driver).where(Driver.id == driver_id))
+                ).scalar_one_or_none()
+                if row is None:
+                    logger.debug("跳过自动扫描：存储源 %d 不存在", driver_id)
+                    return
+                if not row.enabled:
+                    logger.debug("跳过自动扫描：存储源 %s(%d) 未启用", row.name, row.id)
+                    return
+                if row.role == "secondary":
+                    logger.debug(
+                        "跳过自动扫描：存储源 %s(%d) 为副盘缓冲", row.name, row.id
+                    )
+                    return
+                if not row.media_cid or not row.output_dir:
+                    logger.debug(
+                        "跳过自动扫描：存储源 %s(%d) 未配置媒体库目录或输出目录",
+                        row.name,
+                        row.id,
+                    )
+                    return
+                driver_name = row.name
+                auto_prune = bool(row.auto_prune)
+
+            job = scan_runner.start_scan_job(driver_id, driver_name, prune=auto_prune)
+            job.log(f"流水线自动触发：{reason}")
+            logger.info(
+                "流水线自动触发 STRM 扫描：driver=%s(%d) job=%s reason=%s",
+                driver_name,
+                driver_id,
+                job.id,
+                reason,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "流水线自动触发 STRM 扫描失败（driver_id=%d reason=%s）：%s",
+                driver_id,
+                reason,
+                exc,
+            )
+        finally:
+            if current is not None and self._pending.get(driver_id) is current:
+                self._pending.pop(driver_id, None)
+
+
+#: 进程内唯一的防抖器；外部只通过下面的模块级函数使用它。
+_DEBOUNCER = _ScanDebouncer()
 
 
 def schedule_auto_scan(
@@ -48,121 +188,17 @@ def schedule_auto_scan(
     重复调用会重置该 ``driver_id`` 的防抖计时器。无运行中事件循环时
     直接返回 ``False``（不抛错）。
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-
-    existing = _PENDING.pop(driver_id, None)
-    if existing is not None and not existing.done():
-        existing.cancel()
-
-    delay = max(0.0, float(debounce_sec))
-    task = asyncio.create_task(
-        _debounced_fire(driver_id, reason=reason, debounce_sec=delay),
-        name=f"auto-scan-{driver_id}",
-    )
-    _PENDING[driver_id] = task
-    logger.debug(
-        "预约 STRM 自动扫描：driver_id=%d delay=%.1fs reason=%s",
-        driver_id,
-        delay,
-        reason,
-    )
-    return True
-
-
-async def _debounced_fire(
-    driver_id: int,
-    *,
-    reason: str,
-    debounce_sec: float,
-) -> None:
-    """等待防抖窗口结束，校验资格并启动扫描任务。"""
-    current = asyncio.current_task()
-    try:
-        if debounce_sec > 0:
-            await asyncio.sleep(debounce_sec)
-
-        # 若当前已有扫描在跑，等待它结束后再补扫一次（避免漏掉扫描期间新落盘的文件）
-        running = await scan_jobs.find_running(driver_id)
-        if running is not None and running.task is not None and not running.task.done():
-            try:
-                await asyncio.shield(running.task)
-            except asyncio.CancelledError:
-                # 若是本防抖任务自身被取消，继续向上抛出；若是在途扫描被用户取消，继续补检
-                if current is not None and current.cancelling():
-                    raise
-            except Exception:
-                pass
-
-        # 二次确认：若此时又有新的扫描占住了（例如用户刚手动点了一次），不再重叠启动
-        if await scan_jobs.find_running(driver_id) is not None:
-            logger.debug("driver_id=%d 已有扫描在途，跳过本次自动触发", driver_id)
-            return
-
-        async with session_scope() as db:
-            row = (
-                await db.execute(select(Driver).where(Driver.id == driver_id))
-            ).scalar_one_or_none()
-            if row is None:
-                logger.debug("跳过自动扫描：存储源 %d 不存在", driver_id)
-                return
-            if not row.enabled:
-                logger.debug("跳过自动扫描：存储源 %s(%d) 未启用", row.name, row.id)
-                return
-            if row.role == "secondary":
-                logger.debug(
-                    "跳过自动扫描：存储源 %s(%d) 为副盘缓冲", row.name, row.id
-                )
-                return
-            if not row.media_cid or not row.output_dir:
-                logger.debug(
-                    "跳过自动扫描：存储源 %s(%d) 未配置媒体库目录或输出目录",
-                    row.name,
-                    row.id,
-                )
-                return
-            driver_name = row.name
-            auto_prune = bool(row.auto_prune)
-
-        job = scan_runner.start_scan_job(driver_id, driver_name, prune=auto_prune)
-        job.log(f"流水线自动触发：{reason}")
-        logger.info(
-            "流水线自动触发 STRM 扫描：driver=%s(%d) job=%s reason=%s",
-            driver_name,
-            driver_id,
-            job.id,
-            reason,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.warning(
-            "流水线自动触发 STRM 扫描失败（driver_id=%d reason=%s）：%s",
-            driver_id,
-            reason,
-            exc,
-        )
-    finally:
-        if current is not None and _PENDING.get(driver_id) is current:
-            _PENDING.pop(driver_id, None)
+    return _DEBOUNCER.schedule(driver_id, reason=reason, debounce_sec=debounce_sec)
 
 
 def pending_driver_ids() -> set[int]:
     """返回当前处于防抖等待中的 driver_id 集合（测试 / 诊断用）。"""
-    return {
-        did for did, task in _PENDING.items() if not task.done()
-    }
+    return _DEBOUNCER.pending_driver_ids()
 
 
 def cancel_all() -> None:
     """取消所有待触发的自动扫描任务（停机 / 测试清理用）。"""
-    tasks = list(_PENDING.values())
-    _PENDING.clear()
-    for task in tasks:
-        if not task.done():
-            task.cancel()
+    _DEBOUNCER.cancel_all()
 
 
 __all__ = [

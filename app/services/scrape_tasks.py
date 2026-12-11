@@ -35,10 +35,13 @@ VALID_TASK_MODES: frozenset[str] = frozenset({TASK_MODE_ORGANIZE, TASK_MODE_SCRA
 DEFAULT_ORGANIZE_CRON = "23 * * * *"
 DEFAULT_SCRAPE_CRON = "41 3 * * *"
 
+#: 动态任务在调度中心里的作业名前缀（调度 API 据此屏蔽这些作业）。
+DYNAMIC_JOB_PREFIX = "scrape_task_"
+
 
 def job_name_for(task_id: int) -> str:
     """多任务在调度中心里的唯一作业名。"""
-    return f"scrape_task_{task_id}"
+    return f"{DYNAMIC_JOB_PREFIX}{task_id}"
 
 
 def _serialize(row: ScrapeTask) -> dict[str, Any]:
@@ -74,6 +77,18 @@ def _validate_fields(
     target_dir: str,
     cron: str,
 ) -> tuple[str, str, str, str, str]:
+    """校验并清洗任务字段，返回 ``(name, mode, source_dir, target_dir, cron)``。
+
+    Args:
+        name: 任务名称，去除首尾空白后不得为空。
+        mode: 任务模式，仅支持 ``organize`` / ``scrape``。
+        source_dir: 整理模式下的源目录（逗号分隔），可为空。
+        target_dir: 目标媒体库目录，不得为空。
+        cron: 5 字段 cron 表达式；为空时按模式取默认值。
+
+    Raises:
+        ServiceError: 名称 / 模式 / 目录非法或 cron 无法解析（HTTP 400）。
+    """
     clean_name = name.strip()
     if not clean_name:
         raise ServiceError("任务名称不能为空", status=400)
@@ -174,29 +189,42 @@ async def _execute_task(task_id: int) -> dict[str, Any]:
         ScrapePolicy.OVERWRITE if scrape_policy == 1 else ScrapePolicy.MISSING_ONLY
     )
 
-    if mode == TASK_MODE_ORGANIZE:
-        source_paths = [
-            Path(part.strip()) for part in source_dir.split(",") if part.strip()
-        ]
-        action_str = (
-            OrganizeAction.MOVE if organize_action == 1 else OrganizeAction.COPY
-        )
-        conflict_str = "disambiguate" if conflict_policy == 1 else "fail"
-        result = await run_organize(
-            source_dirs=source_paths,
-            library_root=Path(target_dir),
-            action=action_str,
-            conflict_policy=conflict_str,
-            scrape_enabled=scrape_enabled,
-            scrape_policy=policy_str,
-            ignore_global_switch=True,
-        )
-    else:
-        result = await run_scrape_metadata(
-            library_root=Path(target_dir),
-            policy=policy_str,
-            ignore_global_switch=True,
-        )
+    try:
+        if mode == TASK_MODE_ORGANIZE:
+            source_paths = [
+                Path(part.strip()) for part in source_dir.split(",") if part.strip()
+            ]
+            action_str = (
+                OrganizeAction.MOVE if organize_action == 1 else OrganizeAction.COPY
+            )
+            conflict_str = "disambiguate" if conflict_policy == 1 else "fail"
+            result = await run_organize(
+                source_dirs=source_paths,
+                library_root=Path(target_dir),
+                action=action_str,
+                conflict_policy=conflict_str,
+                scrape_enabled=scrape_enabled,
+                scrape_policy=policy_str,
+                ignore_global_switch=True,
+            )
+        else:
+            result = await run_scrape_metadata(
+                library_root=Path(target_dir),
+                policy=policy_str,
+                ignore_global_switch=True,
+            )
+    except Exception as exc:
+        # 执行体直接抛异常时也要写回失败状态：否则「最近执行」列会一直显示
+        # 上一次成功的摘要与时间，用户误以为任务运行正常。
+        logger.exception("整理/刮削任务执行异常：task_id=%d", task_id)
+        now = bj_now()
+        async with session_scope() as db:
+            row = await db.get(ScrapeTask, task_id)
+            if row is not None:
+                row.last_run_at = now
+                row.last_status = "fail"
+                row.last_summary = f"{type(exc).__name__}: {exc}"[:512]
+        raise
 
     summary = str(result.get("summary") or "")
     status = _derive_status(result)
@@ -213,18 +241,36 @@ async def _execute_task(task_id: int) -> dict[str, Any]:
 
 
 async def sync_all_schedules() -> int:
-    """启动期将 DB 中所有整理/刮削任务注册进调度中心。"""
+    """启动期将 DB 中所有整理/刮削任务注册进调度中心。
+
+    单条任务的 cron 非法（版本差异 / 手工改库）只登记降级并跳过该条，
+    不能让一个任务的配置错误阻断整个应用启动。
+    """
+    from app.services import startup_status
+
     async with session_scope() as db:
         rows = (
             (await db.execute(select(ScrapeTask).order_by(ScrapeTask.id)))
             .scalars()
             .all()
         )
+    synced = 0
     for row in rows:
-        _register_row(row)
-    if rows:
-        logger.info("已同步 %d 条整理与刮削定时任务到调度中心", len(rows))
-    return len(rows)
+        try:
+            _register_row(row)
+        except (ValueError, TypeError) as exc:
+            logger.warning(
+                "整理/刮削任务注册调度失败，已跳过：task_id=%d cron=%r：%s",
+                row.id,
+                row.cron,
+                exc,
+            )
+            startup_status.record("scrape_tasks_sync", exc)
+            continue
+        synced += 1
+    if synced:
+        logger.info("已同步 %d 条整理与刮削定时任务到调度中心", synced)
+    return synced
 
 
 async def list_tasks() -> list[dict[str, Any]]:
@@ -380,6 +426,7 @@ async def run_task_now(task_id: int) -> dict[str, Any]:
 __all__ = [
     "DEFAULT_ORGANIZE_CRON",
     "DEFAULT_SCRAPE_CRON",
+    "DYNAMIC_JOB_PREFIX",
     "TASK_MODE_ORGANIZE",
     "TASK_MODE_SCRAPE",
     "VALID_TASK_MODES",

@@ -504,6 +504,8 @@ async function loadRecords(): Promise<void> {
     );
     records.value = res.items;
     recordTotal.value = res.total;
+  } catch (e) {
+    message.error(errMsg(e, '加载记录失败'));
   } finally {
     loadingRecords.value = false;
   }

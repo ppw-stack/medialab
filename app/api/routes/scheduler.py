@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from app.api.auth import require_session
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.services import job_run_service
+from app.services import job_run_service, scrape_tasks
 from app.services import push_and_monitor as push_and_monitor_service
 from app.services import runtime_params as runtime_params_service
 from app.services.job_run_service import JobRunRow
@@ -78,15 +78,33 @@ async def scheduler_status() -> dict[str, Any]:
 
     ``modules`` 与 ``jobs[].module`` 互为配套：前端按 ``modules`` 的顺序
     渲染分组（模块名与顺序都是后端真源），``jobs[].module`` 决定归组。
+
+    动态的整理/刮削任务（``scrape_task_*``）由「整理与刮削」页管理，
+    这里不展示——否则在调度页启停只会写 ``scheduler_job_settings``，
+    与任务表状态矛盾，且该行会被下次启动的孤儿清理删掉。
     """
     settings = get_settings()
+    dynamic_prefix = scrape_tasks.DYNAMIC_JOB_PREFIX
     return {
         "enabled": settings.scheduler_enabled,
-        "jobs": scheduler_center.list_jobs(),
+        "jobs": [
+            job
+            for job in scheduler_center.list_jobs()
+            if not str(job["name"]).startswith(dynamic_prefix)
+        ],
         "modules": scheduler_center.list_modules(),
         "inflight": scheduler_center.inflight_count(),
         "accepting_new_work": scheduler_center.accepting_new_work,
     }
+
+
+def _reject_dynamic_job(job_name: str) -> None:
+    """动态整理/刮削任务不允许从调度 API 启停或改 cron。"""
+    if job_name.startswith(scrape_tasks.DYNAMIC_JOB_PREFIX):
+        raise HTTPException(
+            status_code=400,
+            detail="整理/刮削定时任务请在「整理与刮削」页面管理",
+        )
 
 
 @router.post("/scheduler/{job_name}/toggle", summary="启停调度作业")
@@ -96,6 +114,7 @@ async def toggle_job(job_name: str, enabled: bool) -> dict[str, Any]:
     DB 写失败时返 500：开关在调度中心**已经生效**，但状态没存住，
     容器重启后会恢复成启用。必须让用户知道，否则会以为停用是永久的。
     """
+    _reject_dynamic_job(job_name)
     if not scheduler_center.enable(job_name, enabled):
         raise HTTPException(status_code=404, detail=f"作业不存在：{job_name}")
     try:
@@ -124,6 +143,7 @@ async def update_job_cron(job_name: str, payload: UpdateCronIn) -> dict[str, Any
     DB 写失败时返 500：cron 在调度中心**已经生效**，但没存住，
     容器重启后会回落到代码默认值。必须让用户知道，否则会以为修改是永久的。
     """
+    _reject_dynamic_job(job_name)
     try:
         scheduler_center.validate_cron(payload.cron)
     except (ValueError, TypeError) as exc:
