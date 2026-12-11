@@ -122,6 +122,38 @@ async def test_organize_history_dedupe_key_widening_keeps_rows(db: None) -> None
         }
 
 
+async def test_organize_history_stage_without_common_columns_is_kept(
+    db: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """暂存表与新表零共同列时不 DROP：宁可留表续跑，也不能静默丢数据。"""
+    from app.db.bootstrap import db_bootstrap
+    from app.db.session import get_engine
+    from sqlalchemy import text
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP TABLE organize_history"))
+        # 模拟被手工改坏的暂存表：与模型列零交集
+        await conn.execute(
+            text("CREATE TABLE organize_history_old_dedupe (legacy_col TEXT)")
+        )
+        await conn.execute(
+            text("INSERT INTO organize_history_old_dedupe VALUES ('keep-me')")
+        )
+    with caplog.at_level("ERROR", logger="app.db.bootstrap"):
+        await db_bootstrap.create_all()
+    assert any("无共同列" in r.getMessage() for r in caplog.records), (
+        [r.getMessage() for r in caplog.records]
+    )
+    async with engine.begin() as conn:
+        left = (
+            await conn.execute(
+                text("SELECT count(*) FROM organize_history_old_dedupe")
+            )
+        ).scalar()
+    assert left == 1, "暂存表与数据都必须保留，供下次启动续跑"
+
+
 async def test_driver_media_exts_defaults(db: None) -> None:
     """新建存储源不传后缀时，三列都拿到 domain 层的默认清单。
 

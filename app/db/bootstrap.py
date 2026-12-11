@@ -376,6 +376,17 @@ class DbBootstrap:
                         f"SELECT {select_exprs} FROM {stage}"
                     )
                 )
+            else:
+                # 正常编排下不会走到（``create_all`` 成功后新表列必然覆盖老表）。
+                # 真走到了说明 schema 被人手工改过——**绝不能 DROP**：那等于
+                # 数据全丢且只留一行 info。保留暂存表，下次启动还能续跑。
+                logger.error(
+                    "organize_history 暂存表与新表无共同列，跳过搬运并保留暂存表："
+                    "stage=%s new_cols=%s",
+                    stage,
+                    sorted(new_cols),
+                )
+                return
             await conn.execute(text(f"DROP TABLE {stage}"))
             logger.info("organize_history 判重键已扩展为 (source_path, target_path)")
 
