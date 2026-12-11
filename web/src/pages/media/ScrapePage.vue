@@ -7,43 +7,6 @@
       compact
     />
 
-    <!-- 全局 TMDB 凭据（所有整理/刮削任务共用） -->
-    <a-card size="small" class="tip">
-      <template #title>
-        TMDB 凭据
-        <a-tag :color="config?.has_key ? 'green' : 'orange'" class="cfg-tag">
-          {{ config?.has_key ? '已配置' : '未配置' }}
-        </a-tag>
-      </template>
-      <template #extra>
-        <a-button
-          size="small"
-          type="primary"
-          ghost
-          :loading="savingKey"
-          :disabled="!tmdbKeyInput.trim()"
-          @click="saveTmdbKey"
-        >
-          保存密钥
-        </a-button>
-      </template>
-      <a-row :gutter="[12, 8]" align="middle">
-        <a-col :xs="24" :md="12">
-          <a-input-password
-            v-model:value="tmdbKeyInput"
-            :placeholder="
-              config?.has_key ? '已配置（留空 = 不修改）' : '请输入 TMDB API Key（免费申请）'
-            "
-          />
-        </a-col>
-        <a-col :xs="24" :md="12">
-          <span class="muted">
-            所有整理与刮削任务共用此 TMDB API Key；密钥保存后永不回显，修改即刻生效。
-          </span>
-        </a-col>
-      </a-row>
-    </a-card>
-
     <!-- 多任务定时调度列表 -->
     <a-card size="small" class="tip">
       <template #title>
@@ -58,7 +21,11 @@
       </template>
 
       <a-alert v-if="config && !config.has_key" type="warning" show-icon class="mb">
-        <template #message>请先在上方配置 TMDB API Key，任务执行识别与刮削依赖此密钥。</template>
+        <template #message>
+          尚未配置 TMDB API Key，请先前往
+          <router-link to="/settings">系统 → 设置</router-link>
+          配置凭据。
+        </template>
       </a-alert>
 
       <a-table
@@ -166,139 +133,6 @@
       </div>
     </a-card>
 
-    <!-- 手动刮削单个文件 -->
-    <a-card size="small" title="手动刮削" class="tip">
-      <a-row :gutter="[12, 8]" :wrap="true">
-        <a-col :xs="24" :md="14">
-          <a-input
-            v-model:value="scrapePath"
-            placeholder="视频文件绝对路径（如 /media/library/Movie Name (2025)/Movie.mkv）"
-          />
-        </a-col>
-        <a-col :xs="24" :md="4">
-          <a-input-number
-            v-model:value="scrapeTmdbId"
-            placeholder="TMDB ID"
-            style="width: 100%"
-            :min="1"
-          />
-        </a-col>
-        <a-col :xs="24" :md="3">
-          <a-button
-            type="primary"
-            ghost
-            :loading="scraping"
-            :disabled="!scrapePath.trim()"
-            @click="scrapeFile"
-          >
-            刮削（覆盖）
-          </a-button>
-        </a-col>
-        <a-col :xs="24" :md="3">
-          <a-checkbox v-model:checked="scrapeRemember" :disabled="!scrapeTmdbId">
-            记住此修正
-          </a-checkbox>
-        </a-col>
-      </a-row>
-      <div class="muted" style="margin-top: 8px">
-        走<b>覆盖</b>策略——手动点按钮通常是想重刮。识别错了可填 TMDB ID 强制指定；
-        勾选「记住此修正」会把该标题与 TMDB ID 存进<b>识别别名</b>，下次同标题直接命中
-        （不再靠搜索猜）。
-      </div>
-    </a-card>
-
-    <!-- 识别别名 -->
-    <a-card size="small" title="识别别名" class="tip">
-      <template #extra>
-        <a-button size="small" @click="loadAliases">刷新</a-button>
-      </template>
-
-      <a-alert type="info" show-icon class="mb">
-        <template #message>
-          别名在识别时<b>优先于搜索</b>——固化一次，永久生效。适用于：TMDB
-          的中文译名很机械、或自动识别选错了剧。
-        </template>
-      </a-alert>
-
-      <a-row :gutter="[12, 8]" :wrap="true">
-        <a-col :xs="24" :md="8">
-          <div class="param">
-            <div class="param-label">标题</div>
-            <a-input v-model:value="aliasForm.aliasText" placeholder="文件里解析出的标题" />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="4">
-          <div class="param">
-            <div class="param-label">TMDB ID</div>
-            <a-input-number
-              v-model:value="aliasForm.tmdbId"
-              style="width: 100%"
-              :min="1"
-              placeholder="如 288328"
-            />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="4">
-          <div class="param">
-            <div class="param-label">类型</div>
-            <a-select
-              v-model:value="aliasForm.mediaType"
-              :options="[
-                { value: '', label: '不限' },
-                { value: 'movie', label: '电影' },
-                { value: 'tv', label: '剧集' },
-              ]"
-            />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="5">
-          <div class="param">
-            <div class="param-label">备注</div>
-            <a-input v-model:value="aliasForm.note" placeholder="为什么改" />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="3">
-          <div class="param">
-            <a-button
-              type="primary"
-              ghost
-              :loading="savingAlias"
-              :disabled="!aliasForm.aliasText.trim() || !aliasForm.tmdbId"
-              @click="saveAlias"
-            >
-              保存别名
-            </a-button>
-          </div>
-        </a-col>
-      </a-row>
-
-      <a-table
-        v-if="aliases.length"
-        style="margin-top: 12px"
-        size="small"
-        :columns="aliasColumns"
-        :data-source="aliases"
-        :pagination="false"
-        row-key="id"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-popconfirm
-              title="删除这条别名？"
-              ok-text="删除"
-              cancel-text="取消"
-              @confirm="removeAlias(record.id)"
-            >
-              <a-button size="small" danger type="link">删除</a-button>
-            </a-popconfirm>
-          </template>
-        </template>
-      </a-table>
-      <div v-else class="muted" style="margin-top: 12px">
-        还没有别名。自动识别选错剧时，在上面手动刮削并勾选「记住此修正」即可。
-      </div>
-    </a-card>
-
     <!-- 最近刮削记录 -->
     <a-card size="small" title="最近刮削记录">
       <DataTable
@@ -310,7 +144,7 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'action'">
-            <a-button size="small" type="link" @click="openFix(record)">修正</a-button>
+            <a-button size="small" type="link" @click="openFix(record)">重刮</a-button>
           </template>
         </template>
       </DataTable>
@@ -412,21 +246,15 @@
       </a-form>
     </a-modal>
 
-    <!-- 一键修正弹窗 -->
+    <!-- 重刮修正弹窗 -->
     <a-modal
       v-model:open="fixOpen"
-      title="修正识别结果"
+      title="重新刮削"
       ok-text="重刮"
       cancel-text="取消"
       :confirm-loading="fixing"
       @ok="submitFix"
     >
-      <a-alert type="info" show-icon style="margin-bottom: 12px">
-        <template #message>
-          识别错了？填上正确的 TMDB ID 重刮。勾选「记住修正」后，
-          这个标题下次会直接命中该条目，不再靠搜索猜。
-        </template>
-      </a-alert>
       <div class="param-label">当前记录</div>
       <p class="muted" style="margin-bottom: 12px">
         {{ fixRecord?.title }} {{ fixRecord?.season ? `S${fixRecord.season}` : ''
@@ -434,16 +262,13 @@
           fixRecord?.tmdb_id ?? '—'
         }}）
       </p>
-      <div class="param-label">正确的 TMDB ID</div>
+      <div class="param-label">指定 TMDB ID（可选）</div>
       <a-input-number
         v-model:value="fixTmdbId"
         style="width: 100%"
         :min="1"
         placeholder="留空 = 按原识别重刮"
       />
-      <a-checkbox v-model:checked="fixRemember" style="margin-top: 12px">
-        记住此修正（写入识别别名）
-      </a-checkbox>
     </a-modal>
   </div>
 </template>
@@ -457,7 +282,6 @@ import PageHeader from '../../components/PageHeader.vue';
 import { mediaApi, errMsg } from '../../api';
 import { describeCron } from '../../utils/cron';
 import type {
-  ScrapeAlias,
   ScrapeConfig,
   ScrapeFileResult,
   ScrapeRecord,
@@ -465,31 +289,12 @@ import type {
   ScrapeTaskCreateInput,
 } from '../../types';
 
-// ---- 全局 TMDB 密钥 ----
+// ---- 检查 TMDB 密钥就绪状态 ----
 
 const config = ref<ScrapeConfig | null>(null);
-const tmdbKeyInput = ref('');
-const savingKey = ref(false);
 
 async function loadConfig(): Promise<void> {
   config.value = await mediaApi.get<ScrapeConfig>('/scrape/config');
-}
-
-async function saveTmdbKey(): Promise<void> {
-  const key = tmdbKeyInput.value.trim();
-  if (!key) return;
-  savingKey.value = true;
-  try {
-    config.value = await mediaApi.put<ScrapeConfig>('/scrape/config', {
-      tmdb_api_key: key,
-    });
-    tmdbKeyInput.value = '';
-    message.success('TMDB API Key 已保存');
-  } catch (e) {
-    message.error(errMsg(e, '保存失败'));
-  } finally {
-    savingKey.value = false;
-  }
 }
 
 // ---- 多任务定时调度 ----
@@ -664,109 +469,6 @@ async function handleDeleteTask(taskId: number): Promise<void> {
   }
 }
 
-// ---- 手动刮削 ----
-
-const scrapePath = ref('');
-const scrapeTmdbId = ref<number | undefined>(undefined);
-const scrapeRemember = ref(false);
-const scraping = ref(false);
-
-async function scrapeFile(): Promise<void> {
-  if (!scrapePath.value.trim()) return;
-  scraping.value = true;
-  try {
-    const result = await mediaApi.post<ScrapeFileResult>('/scrape/file', {
-      path: scrapePath.value.trim(),
-      ...(scrapeTmdbId.value ? { tmdb_id: scrapeTmdbId.value } : {}),
-      ...(scrapeRemember.value ? { remember: true } : {}),
-    });
-    if (result.status === 'ok') message.success(result.detail);
-    else message.warning(result.detail);
-    if (result.remembered) {
-      message.info('已记入识别别名');
-      await loadAliases();
-    }
-    await loadRecords();
-  } catch (e) {
-    message.error(errMsg(e, '刮削失败'));
-  } finally {
-    scraping.value = false;
-  }
-}
-
-// ---- 识别别名 ----
-
-const aliases = ref<ScrapeAlias[]>([]);
-const savingAlias = ref(false);
-const aliasForm = reactive<{
-  aliasText: string;
-  tmdbId: number | undefined;
-  mediaType: string;
-  note: string;
-}>({
-  aliasText: '',
-  tmdbId: undefined,
-  mediaType: '',
-  note: '',
-});
-
-const aliasColumns = [
-  { title: '标题', dataIndex: 'alias_text', key: 'alias_text' },
-  { title: 'TMDB ID', dataIndex: 'tmdb_id', key: 'tmdb_id', width: 100 },
-  {
-    title: '类型',
-    dataIndex: 'media_type',
-    key: 'media_type',
-    width: 80,
-    customRender: ({ text }: { text: string | null }) =>
-      text === 'movie' ? '电影' : text === 'tv' ? '剧集' : '不限',
-  },
-  { title: '备注', dataIndex: 'note', key: 'note' },
-  { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 170 },
-  { title: '操作', key: 'action', width: 80 },
-];
-
-async function loadAliases(): Promise<void> {
-  try {
-    aliases.value = await mediaApi.get<ScrapeAlias[]>('/scrape/aliases');
-  } catch {
-    aliases.value = [];
-  }
-}
-
-async function saveAlias(): Promise<void> {
-  if (!aliasForm.aliasText.trim() || !aliasForm.tmdbId) return;
-  savingAlias.value = true;
-  try {
-    await mediaApi.post<ScrapeAlias>('/scrape/aliases', {
-      alias_text: aliasForm.aliasText.trim(),
-      tmdb_id: aliasForm.tmdbId,
-      media_type: aliasForm.mediaType || null,
-      note: aliasForm.note.trim() || null,
-    });
-    message.success('别名已保存');
-    aliasForm.aliasText = '';
-    aliasForm.tmdbId = undefined;
-    aliasForm.mediaType = '';
-    aliasForm.note = '';
-    await loadAliases();
-  } catch (e) {
-    message.error(errMsg(e, '保存别名失败'));
-  } finally {
-    savingAlias.value = false;
-  }
-}
-
-async function removeAlias(id: number): Promise<void> {
-  try {
-    await mediaApi.del(`/scrape/aliases/${String(id)}`);
-    message.success('已删除');
-    await loadAliases();
-  } catch (e) {
-    message.error(errMsg(e, '删除失败'));
-  }
-}
-
 // ---- 刮削记录 ----
 
 const records = ref<ScrapeRecord[]>([]);
@@ -812,18 +514,16 @@ function onChange(current: number): void {
   void loadRecords();
 }
 
-// ---- 一键修正（按记录重刮）----
+// ---- 按记录重刮 ----
 
 const fixOpen = ref(false);
 const fixing = ref(false);
 const fixRecord = ref<ScrapeRecord | null>(null);
 const fixTmdbId = ref<number | undefined>(undefined);
-const fixRemember = ref(false);
 
 function openFix(record: ScrapeRecord): void {
   fixRecord.value = record;
   fixTmdbId.value = undefined;
-  fixRemember.value = false;
   fixOpen.value = true;
 }
 
@@ -834,11 +534,9 @@ async function submitFix(): Promise<void> {
     const result = await mediaApi.post<ScrapeFileResult>('/scrape/records/rescrape', {
       scope_key: fixRecord.value.scope_key,
       ...(fixTmdbId.value ? { tmdb_id: fixTmdbId.value } : {}),
-      ...(fixRemember.value ? { remember: true } : {}),
     });
     if (result.status === 'ok') message.success(result.detail);
     else message.warning(result.detail);
-    if (result.remembered) message.info('已记入识别别名');
     fixOpen.value = false;
     await loadRecords();
   } catch (e) {
@@ -852,7 +550,6 @@ onMounted(() => {
   void loadConfig();
   void loadTasks();
   void loadRecords();
-  void loadAliases();
 });
 </script>
 
@@ -868,9 +565,6 @@ onMounted(() => {
 }
 .mb {
   margin-bottom: 12px;
-}
-.param {
-  width: 100%;
 }
 .param-label {
   margin-bottom: 4px;
