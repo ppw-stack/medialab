@@ -259,6 +259,9 @@ async def sync_all_schedules() -> int:
         try:
             _register_row(row)
         except (ValueError, TypeError) as exc:
+            # ``register`` 已经把 spec 放进调度中心才在排期时抛错，
+            # 这里清掉半成品，避免带着非法 cron 的作业残留在列表里。
+            scheduler_center.unregister(job_name_for(row.id))
             logger.warning(
                 "整理/刮削任务注册调度失败，已跳过：task_id=%d cron=%r：%s",
                 row.id,

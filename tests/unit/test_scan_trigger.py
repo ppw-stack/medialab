@@ -128,6 +128,37 @@ async def test_waits_for_running_scan_then_triggers_followup(
 
 
 @pytest.mark.asyncio
+async def test_running_scan_failure_still_triggers_followup(
+    db_engine: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在途扫描以异常结束：补扫仍要启动（异常只记 warning，不阻断）。"""
+    driver_id = await _create_driver(name="光鸭主盘", auto_prune=False)
+    scan_jobs.clear_all()
+
+    async def _failing_scan() -> None:
+        existing.state = scan_jobs.STATE_FAILED
+        raise RuntimeError("在途扫描失败")
+
+    existing = scan_jobs.create_job(driver_id, "光鸭主盘")
+    existing.task = asyncio.create_task(_failing_scan())
+    # 让异常被 task 消费，避免 "Task exception was never retrieved" 噪声
+    existing.task.add_done_callback(lambda _t: _t.exception())
+
+    started: list[int] = []
+
+    def fake_start(did: int, dname: str, *, prune: bool = False) -> scan_jobs.ScanJob:
+        started.append(did)
+        return scan_jobs.ScanJob(id="job3", driver_id=did, driver_name=dname)
+
+    monkeypatch.setattr(scan_runner, "start_scan_job", fake_start)
+
+    scan_trigger.schedule_auto_scan(driver_id, reason="全量同步完成", debounce_sec=0.01)
+    await asyncio.sleep(0.08)
+
+    assert started == [driver_id]
+
+
+@pytest.mark.asyncio
 async def test_cancel_all_does_not_cancel_inflight_user_scan(
     db_engine: object,
 ) -> None:
