@@ -113,6 +113,14 @@ async def test_organize_history_dedupe_key_widening_keeps_rows(db: None) -> None
 
     await db_bootstrap.create_all()  # 幂等：暂存表已消费，不再动表
 
+    async with session_scope() as session:
+        rows = list((await session.execute(select(OrganizeHistory))).scalars())
+        assert len(rows) == 2, "迁移 + 新增后应保留两条（幂等重建不能丢数据）"
+        assert {(r.source_path, r.target_path) for r in rows} == {
+            ("/src/a.mkv", "/mnt/lib/a.mkv"),
+            ("/src/a.mkv", "/mnt/lib2/a.mkv"),
+        }
+
 
 async def test_driver_media_exts_defaults(db: None) -> None:
     """新建存储源不传后缀时，三列都拿到 domain 层的默认清单。

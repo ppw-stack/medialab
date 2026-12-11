@@ -335,6 +335,12 @@ class DbBootstrap:
                         "已暂存旧表"
                     )
                     return True
+            # 没有任何单列唯一索引：要么已是新结构，要么被人手工改过。
+            # 记一条 info，免得「看起来没迁移」时无从排查。
+            logger.info(
+                "organize_history 判重键已是新结构（无需迁移）：indexes=%s",
+                [index[1] for index in indexes],
+            )
         return False
 
     async def _finish_organize_history_key_widening(self) -> None:

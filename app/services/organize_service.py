@@ -170,7 +170,8 @@ async def _record_history(
     判重键必须带目标路径：多任务模式下同一个源文件可以整理到不同目标库，
     只按 ``source_path`` 覆盖写会让先前的目标库丢掉历史，下一轮被当成
     「未整理」而重复拷贝。失败记录（``target_path is None``）按空目标
-    合并，避免每轮失败都新增一行。
+    合并——三个调用点目前都传 ``target_path``，这条分支是防御性的，
+    只为保证「同一次失败不会每轮新增一行」。
     """
     from app.core.timeutils import bj_now
 
