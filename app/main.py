@@ -194,6 +194,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         scheduler_center.start()
         register_jobs(factory)
+        from app.services import scrape_tasks
+
+        await scrape_tasks.sync_all_schedules()
 
     # ============================================================ 媒体库域
     #
@@ -371,7 +374,6 @@ def _mount_routes(app: FastAPI) -> None:
         env_settings,
         health,
         media,
-        migrations,
         redirect,
         scan_jobs,
         scheduler,
@@ -408,7 +410,6 @@ def _mount_routes(app: FastAPI) -> None:
         scrape.router,
         health.router,
         scan_jobs.router,
-        migrations.router,
         upload_tasks.router,
         dav_users.router,
         # 中转路由挂根路径：/302/<media_id>/<sig>

@@ -1478,85 +1478,12 @@ export interface ReadyResponse {
   cache: CacheStats | null;
 }
 
-// ---- 迁移（光鸭 → 光鸭盘） ----
+// ---- 目录浏览 ----
 
 /** 目录浏览项（光鸭用 fileId）。 */
 export interface DirEntry {
   id: string;
   name: string;
-}
-
-/** 迁移失败 / 冲突明细。 */
-export interface MigrationJobItem {
-  name: string;
-  path: string;
-  size_gb?: number;
-  reason?: string;
-  local_gb?: number;
-  remote_gb?: number;
-}
-
-/** 一次迁移任务的进度快照。 */
-export interface MigrationJob {
-  id: string;
-  state: 'running' | 'success' | 'failed' | 'cancelled' | 'paused';
-  started_at: number;
-  finished_at: number | null;
-  elapsed_sec: number;
-  params: {
-    source_driver_id: number;
-    source_cid: string;
-    source_path: string;
-    target_driver_id: number;
-    target_file_id: string;
-    target_path: string;
-    min_size_mb: number;
-    max_size_mb: number;
-    /** 两次提交给光鸭之间的最小间隔（秒） */
-    submit_interval_sec: number;
-    exclude_disc: boolean;
-    /** 搬完清理源：迁移成功后删除源端文件（默认关；仅光鸭源支持） */
-    delete_source?: boolean;
-  };
-  source_path: string;
-  current_path: string;
-  dirs_walked: number;
-  discovered: number;
-  in_flight: number;
-  /** 在途任务：taskId → { 完整路径, 文件名, 大小 }（不带进度——光鸭该字段不可靠） */
-  in_flight_items: Record<string, { path: string; name: string; size: number }>;
-  success: number;
-  failed: number;
-  skipped_existing: number;
-  skipped_inflight: number;
-  conflicts: number;
-  filtered_small: number;
-  filtered_large: number;
-  filtered_ext: number;
-  migrated_bytes: number;
-  /** 已清理的源文件数（「搬完清理源」开启时） */
-  deleted_source?: number;
-  legacy_inflight: number;
-  failed_items: MigrationJobItem[];
-  conflict_items: MigrationJobItem[];
-  logs: string[];
-  error: string | null;
-}
-
-/** 开跑参数。 */
-export interface MigrationRunInput {
-  source_driver_id: number;
-  source_cid: string;
-  source_path: string;
-  target_driver_id: number;
-  target_file_id: string;
-  target_path: string;
-  min_size_mb: number;
-  max_size_mb: number;
-  submit_interval_sec: number;
-  exclude_disc: boolean;
-  /** 搬完清理源：迁移成功后删除源端文件（默认关；仅光鸭源支持） */
-  delete_source?: boolean;
 }
 
 // ---- WebDAV ----
@@ -1681,3 +1608,43 @@ export interface ScrapeAlias {
   note: string | null;
   updated_at: string;
 }
+
+/** 整理与刮削定时任务（GET /api/scrape/tasks）。 */
+export interface ScrapeTask {
+  id: number;
+  name: string;
+  mode: 'organize' | 'scrape';
+  source_dir: string;
+  target_dir: string;
+  organize_action: number;
+  conflict_policy: number;
+  scrape_enabled: boolean;
+  scrape_policy: number;
+  cron: string;
+  enabled: boolean;
+  job_name: string;
+  running: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_summary: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 新建整理/刮削定时任务请求。 */
+export interface ScrapeTaskCreateInput {
+  name: string;
+  mode: 'organize' | 'scrape';
+  source_dir: string;
+  target_dir: string;
+  organize_action: number;
+  conflict_policy: number;
+  scrape_enabled: boolean;
+  scrape_policy: number;
+  cron: string;
+  enabled: boolean;
+}
+
+/** 更新整理/刮削定时任务请求（部分更新）。 */
+export type ScrapeTaskUpdateInput = Partial<ScrapeTaskCreateInput>;

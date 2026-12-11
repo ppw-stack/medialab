@@ -32,10 +32,17 @@
     新建成功后自动进入该目录（「指定存储源」同时选中；聚合子目录仍需点
     「使用此目录」确认）。
 
+### Removed (BREAKING CHANGE)
+
+- **下线「迁移」（光鸭 → 光鸭手动搬家）功能与页面**：
+  - 移除后端端点 `/api/migrations/*`（`sources` / `targets` / `run` / `jobs` / `cancel` / `resume`）及服务模块 `migration.py`、`migration_jobs.py`、`migration_link_cache.py`；
+  - 移除定时作业 `resume_paused_migrations`（迁移额度续传）及 `MigrationPausedJob` ORM 模型（既有 `migration_paused_jobs` 表保留无害，不破坏回滚）；
+  - 移除前端「迁移」（`/migrations`）页面与侧边栏入口；
+  - 共享底层 `app/services/migration_pipeline.py` 保留供「网盘聚合」继续复用；日常多账号缓冲归拢统一走「网盘聚合」（`/aggregate`），一次性命令行存量搬家可使用 `scripts/fetch_guangya_links.py` + `scripts/submit_guangya_links.py`。
+
 ### Versioning & Deprecation
 
-- **语义化版本影响：minor**——仅新增端点与可选的面板能力，未改变任何
-  既有端点的状态码或响应体语义。弃用项：无。
+- **语义化版本影响：major**——移除了公开端点 `/api/migrations/*` 与定时作业 `resume_paused_migrations`。
 
 ## [3.1.0] - 2026-11-26
 

@@ -424,6 +424,9 @@ async def _organize_video(
     root: Path,
     action: str,
     service: ScrapeService,
+    conflict_policy: str | None = None,
+    scrape_enabled: bool = True,
+    scrape_policy: str | None = None,
 ) -> tuple[str, str]:
     """整理单个视频文件。
 
@@ -452,8 +455,11 @@ async def _organize_video(
     if plan is None:
         return "fail", "无法制定整理计划"
 
+    effective_conflict = (
+        conflict_policy if conflict_policy is not None else _conflict_policy()
+    )
     result = await asyncio.to_thread(
-        _execute_plan_sync, plan, action, _conflict_policy()
+        _execute_plan_sync, plan, action, effective_conflict
     )
 
     identity = _Identity(
@@ -514,10 +520,13 @@ async def _organize_video(
 
     # 刮削钩子：整理成功的文件立即刮（不等下一轮作业）
     scrape_fail = 0
-    if plan.target.exists():
+    if scrape_enabled and plan.target.exists():
+        effective_scrape_policy = (
+            scrape_policy if scrape_policy is not None else ScrapeService.policy()
+        )
         try:
             status, _, _ = await service.scrape_video(
-                plan.target, policy=ScrapeService.policy()
+                plan.target, policy=effective_scrape_policy
             )
             if status == "fail":
                 scrape_fail = 1
@@ -535,8 +544,17 @@ async def _organize_video(
 # ------------------------------------------------------------------ 作业入口
 
 
-async def run_organize() -> dict[str, Any]:
-    """整理作业入口。
+async def run_organize(
+    *,
+    source_dirs: list[Path] | None = None,
+    library_root: Path | None = None,
+    action: str | None = None,
+    conflict_policy: str | None = None,
+    scrape_enabled: bool = True,
+    scrape_policy: str | None = None,
+    ignore_global_switch: bool = False,
+) -> dict[str, Any]:
+    """整理作业入口（支持全局作业与多任务覆盖参数）。
 
     :return: ``{"summary": str, "steps": [JobStep]}``
     """
@@ -544,25 +562,25 @@ async def run_organize() -> dict[str, Any]:
 
     steps: list[JobStep] = []
 
-    if not _runtime_flag("organize_enabled"):
+    if not ignore_global_switch and not _runtime_flag("organize_enabled"):
         return {
             "summary": "整理未启用（运行参数「启用整理」为关闭）",
             "steps": [JobStep("整理", "skip", None, "未启用")],
         }
-    root = _library_root()
+    root = library_root if library_root is not None else _library_root()
     if root is None:
         return {
             "summary": "未配置本地媒体库目录，整理不可用",
             "steps": [JobStep("整理", "skip", None, "未配置本地媒体库目录")],
         }
-    source_dirs = _source_dirs()
-    if not source_dirs:
+    effective_sources = source_dirs if source_dirs is not None else _source_dirs()
+    if not effective_sources:
         return {
             "summary": "未配置整理源目录，整理不可用",
             "steps": [JobStep("整理", "skip", None, "未配置整理源目录")],
         }
 
-    action = _action()
+    effective_action = action if action is not None else _action()
     done_paths = await _organized_source_paths()
     service = ScrapeService()
     items: list[JobStepItem] = []
@@ -571,7 +589,7 @@ async def run_organize() -> dict[str, Any]:
     fail_count = 0
 
     try:
-        for source_dir in source_dirs:
+        for source_dir in effective_sources:
             if not source_dir.is_dir():
                 # 源目录不存在**必须点名**——静默跳过会让「路径填错」
                 # 被伪装成「目录里没有文件」
@@ -594,7 +612,13 @@ async def run_organize() -> dict[str, Any]:
                     continue
                 try:
                     status, detail = await _organize_video(
-                        video, root=root, action=action, service=service
+                        video,
+                        root=root,
+                        action=effective_action,
+                        service=service,
+                        conflict_policy=conflict_policy,
+                        scrape_enabled=scrape_enabled,
+                        scrape_policy=scrape_policy,
                     )
                 except Exception as exc:
                     status, detail = "fail", f"{type(exc).__name__}: {exc}"

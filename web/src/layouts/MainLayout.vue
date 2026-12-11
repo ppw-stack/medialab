@@ -13,7 +13,6 @@ import {
   FolderOpenOutlined,
   CloudUploadOutlined,
   HeartOutlined,
-  SwapOutlined,
   UploadOutlined,
   DatabaseFilled,
   MenuOutlined,
@@ -46,7 +45,7 @@ const drawerOpen = ref(false);
  *
  * 一级 = 业务流程分组：
  * - `pt`       —— PT 养号（资源获取、下载看护与空间自治）
- * - `pipeline` —— 入库流水线（整理刮削 → 上云同步 → 聚合归拢 / 迁移）
+ * - `pipeline` —— 入库流水线（整理刮削 → 上云同步 → 聚合归拢）
  * - `library`  —— 媒体库与基建（STRM 播放、健康监控与存储/WebDAV/签名）
  * - `system`   —— 系统（定时任务与环境变量）
  *
@@ -126,13 +125,6 @@ const menuGroups = [
         label: '网盘聚合',
         sub: '主盘 + 副盘归拢',
         iconColor: 'gold',
-      },
-      {
-        key: '/migrations',
-        icon: SwapOutlined,
-        label: '迁移',
-        sub: '光鸭 → 光鸭',
-        iconColor: 'amber',
       },
     ],
   },

@@ -69,15 +69,19 @@ async def _scraped_scope_keys() -> set[str]:
     return {key for key, status in rows if status == ScrapeStatus.SCRAPED}
 
 
-async def run_scrape_metadata() -> dict[str, Any]:
-    """刮削作业入口。
+async def run_scrape_metadata(
+    *,
+    library_root: Path | None = None,
+    policy: str | None = None,
+    ignore_global_switch: bool = False,
+) -> dict[str, Any]:
+    """刮削作业入口（支持全局作业与多任务覆盖参数）。
 
     :return: ``{"summary": str, "steps": [JobStep]}``
     """
     steps: list[JobStep] = []
 
-    enabled = _runtime_flag("scrape_enabled")
-    if not enabled:
+    if not ignore_global_switch and not _runtime_flag("scrape_enabled"):
         return {
             "summary": "刮削未启用（运行参数「启用刮削」为关闭）",
             "steps": [JobStep("刮削", "skip", None, "未启用")],
@@ -88,11 +92,16 @@ async def run_scrape_metadata() -> dict[str, Any]:
             "steps": [JobStep("刮削", "skip", None, "未配置 TMDB API Key")],
         }
 
-    root = _library_root()
+    root = library_root if library_root is not None else _library_root()
     if root is None:
         return {
             "summary": "未配置本地媒体库目录，刮削不可用",
             "steps": [JobStep("刮削", "skip", None, "未配置本地媒体库目录")],
+        }
+    if not root.is_dir():
+        return {
+            "summary": f"媒体库目录不存在或不可访问：{root}",
+            "steps": [JobStep("刮削", "fail", 0, f"目录不存在：{root}")],
         }
 
     videos = await asyncio.to_thread(_collect_videos, root)
@@ -102,7 +111,7 @@ async def run_scrape_metadata() -> dict[str, Any]:
             "steps": [JobStep("刮削", "skip", 0, "没有视频文件")],
         }
 
-    policy = ScrapeService.policy()
+    effective_policy = policy if policy is not None else ScrapeService.policy()
     done_keys = await _scraped_scope_keys()
     service = ScrapeService()
     items: list[JobStepItem] = []
@@ -120,11 +129,13 @@ async def run_scrape_metadata() -> dict[str, Any]:
                 )
             else:
                 key = f"movie|{path.parent}"
-            if key in done_keys:
+            if effective_policy != "overwrite" and key in done_keys:
                 skip_count += 1
                 continue
             try:
-                status, detail, _ = await service.scrape_video(path, policy=policy)
+                status, detail, _ = await service.scrape_video(
+                    path, policy=effective_policy
+                )
             except Exception as exc:
                 status, detail = "fail", f"{type(exc).__name__}: {exc}"
             if status == "ok":

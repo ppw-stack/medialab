@@ -367,6 +367,29 @@ class SchedulerCenter:
         if self._scheduler is not None and spec.enabled:
             self._schedule(spec)
 
+    def unregister(self, name: str) -> bool:
+        """注销动态注册的作业（如删除整理/刮削多任务时）。"""
+        removed = self._specs.pop(name, None)
+        if removed is None:
+            return False
+        self._rebuild_downstream()
+        if self._scheduler is not None and self._scheduler.get_job(name) is not None:
+            self._scheduler.remove_job(name)
+        return True
+
+    def is_running(self, name: str) -> bool:
+        """指定作业当前是否正在执行。"""
+        return name in self._running
+
+    def next_run_at(self, name: str) -> str | None:
+        """返回指定作业下次计划执行时间（北京时间字符串；未调度返回 None）。"""
+        if self._scheduler is None:
+            return None
+        job = self._scheduler.get_job(name)
+        if job is None or job.next_run_time is None:
+            return None
+        return format_bj(job.next_run_time)
+
     def _rebuild_downstream(self) -> None:
         """从上各 ``spec.depends_on`` 重建「上游 → 下游列表」。
 

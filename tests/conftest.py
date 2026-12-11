@@ -409,11 +409,10 @@ def fast_production_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     生产的 600s。显式设过该值的用例同样会覆盖本 fixture。
     """
     from app.adapters.metadata import tmdb
-    from app.services import aggregate_sync, attachments, migration
+    from app.services import aggregate_sync, attachments
 
     monkeypatch.setattr(aggregate_sync, "VERIFY_DELAY_SEC", 0.0)
     monkeypatch.setattr(aggregate_sync, "SHARE_TRANSFER_POLL_SEC", 0.01)
     monkeypatch.setattr(aggregate_sync, "SHARE_TRANSFER_WAIT_SEC", 5.0)
-    monkeypatch.setattr(migration, "VERIFY_DELAY_SEC", 0.0)
     monkeypatch.setattr(attachments, "RETRY_BACKOFF_SEC", 0.0)
     monkeypatch.setattr(tmdb, "RETRY_BACKOFF_SEC", 0.0)

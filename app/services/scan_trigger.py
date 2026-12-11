@@ -4,7 +4,6 @@
 
 - ``watch_manager`` / ``watch_sync``（本地 → 主盘上传完成）
 - ``aggregate_sync``（副盘缓冲 → 主盘归拢完成）
-- ``migration_jobs``（光鸭 → 光鸭迁移落盘）
 
 **防抖与去重**：
 

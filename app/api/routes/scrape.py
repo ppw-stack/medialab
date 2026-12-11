@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.auth import require_session
 from app.core.logging import get_logger
+from app.services import scrape_tasks
 from app.services.env_settings import (
     apply_env_settings,
     get_env_setting,
@@ -302,6 +303,139 @@ async def delete_alias(alias_id: int) -> dict[str, bool]:
     """删除一条别名。"""
     service = ScrapeService()
     return {"deleted": await service.delete_alias(alias_id)}
+
+
+# ------------------------------------------------------------------ 多任务定时调度
+
+
+class ScrapeTaskOut(BaseModel):
+    """整理与刮削定时任务响应。"""
+
+    id: int
+    name: str
+    mode: str
+    source_dir: str
+    target_dir: str
+    organize_action: int
+    conflict_policy: int
+    scrape_enabled: bool
+    scrape_policy: int
+    cron: str
+    enabled: bool
+    job_name: str
+    running: bool
+    next_run_at: str | None = None
+    last_run_at: str | None = None
+    last_status: str | None = None
+    last_summary: str = ""
+    created_at: str
+    updated_at: str
+
+
+class ScrapeTaskCreateIn(BaseModel):
+    """新建整理/刮削定时任务。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, max_length=128)
+    mode: str = Field(default="organize", max_length=24)
+    source_dir: str = Field(default="", max_length=1024)
+    target_dir: str = Field(..., min_length=1, max_length=1024)
+    organize_action: int = Field(default=0, ge=0, le=1)
+    conflict_policy: int = Field(default=0, ge=0, le=1)
+    scrape_enabled: bool = True
+    scrape_policy: int = Field(default=0, ge=0, le=1)
+    cron: str = Field(default="", max_length=64)
+    enabled: bool = True
+
+
+class ScrapeTaskUpdateIn(BaseModel):
+    """更新整理/刮削定时任务（部分更新）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    mode: str | None = Field(default=None, max_length=24)
+    source_dir: str | None = Field(default=None, max_length=1024)
+    target_dir: str | None = Field(default=None, min_length=1, max_length=1024)
+    organize_action: int | None = Field(default=None, ge=0, le=1)
+    conflict_policy: int | None = Field(default=None, ge=0, le=1)
+    scrape_enabled: bool | None = None
+    scrape_policy: int | None = Field(default=None, ge=0, le=1)
+    cron: str | None = Field(default=None, max_length=64)
+    enabled: bool | None = None
+
+
+class ScrapeTaskToggleIn(BaseModel):
+    """启停整理/刮削定时任务。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+@router.get("/tasks", response_model=list[ScrapeTaskOut], summary="整理与刮削定时任务列表")
+async def list_scrape_tasks() -> list[ScrapeTaskOut]:
+    """列出全部整理与刮削定时任务。"""
+    return [ScrapeTaskOut(**item) for item in await scrape_tasks.list_tasks()]
+
+
+@router.post("/tasks", response_model=ScrapeTaskOut, status_code=201, summary="新建整理/刮削任务")
+async def create_scrape_task(body: ScrapeTaskCreateIn) -> ScrapeTaskOut:
+    """新建一条整理或刮削定时任务并立即注册到调度中心。"""
+    item = await scrape_tasks.create_task(
+        name=body.name,
+        mode=body.mode,
+        source_dir=body.source_dir,
+        target_dir=body.target_dir,
+        organize_action=body.organize_action,
+        conflict_policy=body.conflict_policy,
+        scrape_enabled=body.scrape_enabled,
+        scrape_policy=body.scrape_policy,
+        cron=body.cron,
+        enabled=body.enabled,
+    )
+    return ScrapeTaskOut(**item)
+
+
+@router.put("/tasks/{task_id}", response_model=ScrapeTaskOut, summary="更新整理/刮削任务")
+async def update_scrape_task(task_id: int, body: ScrapeTaskUpdateIn) -> ScrapeTaskOut:
+    """更新任务配置并实时同步调度中心。"""
+    item = await scrape_tasks.update_task(
+        task_id,
+        name=body.name,
+        mode=body.mode,
+        source_dir=body.source_dir,
+        target_dir=body.target_dir,
+        organize_action=body.organize_action,
+        conflict_policy=body.conflict_policy,
+        scrape_enabled=body.scrape_enabled,
+        scrape_policy=body.scrape_policy,
+        cron=body.cron,
+        enabled=body.enabled,
+    )
+    return ScrapeTaskOut(**item)
+
+
+@router.post("/tasks/{task_id}/toggle", response_model=ScrapeTaskOut, summary="启停整理/刮削任务")
+async def toggle_scrape_task(task_id: int, body: ScrapeTaskToggleIn) -> ScrapeTaskOut:
+    """启用或停用指定整理/刮削任务。"""
+    item = await scrape_tasks.toggle_task(task_id, enabled=body.enabled)
+    return ScrapeTaskOut(**item)
+
+
+@router.delete("/tasks/{task_id}", summary="删除整理/刮削任务")
+async def delete_scrape_task(task_id: int) -> dict[str, bool]:
+    """删除任务并从调度中心注销。"""
+    await scrape_tasks.delete_task(task_id)
+    return {"deleted": True}
+
+
+@router.post("/tasks/{task_id}/run", response_model=ScrapeTaskOut, summary="立即执行整理/刮削任务")
+async def run_scrape_task(task_id: int) -> ScrapeTaskOut:
+    """立即执行一次该整理/刮削任务并更新最近执行摘要。"""
+    item = await scrape_tasks.run_task_now(task_id)
+    return ScrapeTaskOut(**item)
 
 
 def _assert_specs_registered() -> None:
