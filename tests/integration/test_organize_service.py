@@ -343,6 +343,62 @@ async def test_organize_failed_source_is_retried(
     assert "1 失败" in second["summary"], "失败的源文件必须重试"
 
 
+@respx.mock
+async def test_organize_dedupes_per_target_library(
+    db, runtime_params, dirs: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """判重键是「源文件 + 目标库」：同一源整理到第二个库时**不跳过**。
+
+    多任务模式下两个任务可以共用源目录、目标库不同；只按 source_path
+    唯一会让第二个目标库永远收不到文件。
+    """
+    source, library_a = dirs
+    library_b = tmp_path / "library_b"
+    setup_env(dirs)
+    library_b.mkdir()
+    video = source / "Movie.Name.2025.1080p.mkv"
+    video.write_bytes(b"x" * 100)
+    _mock_movie_search()
+
+    from app.services.organize_service import run_organize
+
+    first = await run_organize(
+        source_dirs=[source], library_root=library_a, action="copy"
+    )
+    assert first["summary"] == "1 整理 / 0 跳过 / 0 失败", first
+
+    second = await run_organize(
+        source_dirs=[source], library_root=library_b, action="copy"
+    )
+    assert second["summary"] == "1 整理 / 0 跳过 / 0 失败", (
+        f"第二个目标库必须收到文件：{second}"
+    )
+
+    third = await run_organize(
+        source_dirs=[source], library_root=library_b, action="copy"
+    )
+    assert third["summary"] == "0 整理 / 1 跳过 / 0 失败", third
+
+
+async def test_organized_source_paths_escapes_like_wildcards(db) -> None:
+    """目标库前缀里的 ``_`` 不能当 LIKE 通配符（否则跨库误判为已整理）。"""
+    from app.db.models import OrganizeHistory
+    from app.services.organize_service import _organized_source_paths
+
+    async with session_scope() as session:
+        session.add(
+            OrganizeHistory(
+                source_path="/src/a.mkv",
+                target_path="/mnt/mediaXlibrary/a.mkv",
+                action="copy",
+                status="success",
+            )
+        )
+
+    assert await _organized_source_paths(Path("/mnt/media_library")) == set()
+    assert await _organized_source_paths(Path("/mnt/mediaXlibrary")) == {"/src/a.mkv"}
+
+
 # ------------------------------------------------------------------ 源目录
 
 

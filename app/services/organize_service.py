@@ -129,6 +129,9 @@ async def _organized_source_paths(root: Path) -> set[str]:
     ``/downloads`` → ``/lib/movies`` 与 ``/downloads`` → ``/lib/tv``），
     只按源路径去重会让后跑的任务把文件当成「已整理」静默跳过，
     另一个目标库永远收不到文件。
+
+    前缀匹配用 ``autoescape``：路径里出现 ``_`` / ``%`` 时，默认的 LIKE
+    会把它们当通配符，``/mnt/media_library`` 这类根会命中别的目录。
     """
     prefix = str(root).rstrip("/") + "/"
     async with session_scope() as session:
@@ -137,7 +140,9 @@ async def _organized_source_paths(root: Path) -> set[str]:
                 select(OrganizeHistory.source_path).where(
                     OrganizeHistory.status != OrganizeStatus.FAILED,
                     OrganizeHistory.target_path.is_not(None),
-                    OrganizeHistory.target_path.startswith(prefix),
+                    OrganizeHistory.target_path.startswith(
+                        prefix, autoescape=True
+                    ),
                 )
             )
         ).scalars()
@@ -158,19 +163,25 @@ async def _record_history(
     episode: int | None,
     error: str | None,
 ) -> None:
-    """写整理历史（按 source_path upsert）。
+    """写整理历史（按 ``(source_path, target_path)`` upsert）。
 
     失败也要记录——它是「下轮重试」的依据，也是审计日志。
+
+    判重键必须带目标路径：多任务模式下同一个源文件可以整理到不同目标库，
+    只按 ``source_path`` 覆盖写会让先前的目标库丢掉历史，下一轮被当成
+    「未整理」而重复拷贝。失败记录（``target_path is None``）按空目标
+    合并，避免每轮失败都新增一行。
     """
     from app.core.timeutils import bj_now
 
     async with session_scope() as session:
+        cond = [OrganizeHistory.source_path == source_path]
+        if target_path is None:
+            cond.append(OrganizeHistory.target_path.is_(None))
+        else:
+            cond.append(OrganizeHistory.target_path == target_path)
         row = (
-            await session.execute(
-                select(OrganizeHistory).where(
-                    OrganizeHistory.source_path == source_path,
-                )
-            )
+            await session.execute(select(OrganizeHistory).where(*cond))
         ).scalar_one_or_none()
         values = {
             "target_path": target_path,

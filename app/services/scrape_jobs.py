@@ -108,7 +108,15 @@ async def run_scrape_metadata(
         root_exists = await asyncio.wait_for(
             asyncio.to_thread(root.is_dir), timeout=5.0
         )
-    except (TimeoutError, OSError):
+    except (TimeoutError, OSError) as exc:
+        # 超时（挂载卡死）与目录不存在都会落到这里：必须留痕并区分类型，
+        # 否则线上无法判断是配置写错还是 NAS 挂了。
+        logger.warning(
+            "媒体库根目录探测失败（按不可访问处理）：root=%s cause=%s: %s",
+            root,
+            type(exc).__name__,
+            exc,
+        )
         root_exists = False
     if not root_exists:
         return {

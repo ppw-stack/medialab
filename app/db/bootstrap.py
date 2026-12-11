@@ -220,6 +220,7 @@ class DbBootstrap:
 
         engine = get_engine()
         await self._rebuild_organize_history()
+        staged = await self._stage_organize_history_key_widening()
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             # 轻量迁移：create_all 不给已有表加列，补 ALTER（幂等）
@@ -230,6 +231,8 @@ class DbBootstrap:
                 # 冒出去，engine.begin() 回滚整个 DDL 事务并阻断启动。
                 await conn.execute(text(stmt))
         logger.info("数据表已就绪")
+        if staged:
+            await self._finish_organize_history_key_widening()
         await backfill_discount_pct()
         await backfill_site_user_data_daily()
         await backfill_upload_concurrency()
@@ -267,6 +270,108 @@ class DbBootstrap:
             logger.info(
                 "已重建旧结构的 organize_history（判重模型改为 source_path）"
             )
+
+    #: 重建 ``organize_history`` 时旧表暂存名（崩溃后下次启动可续跑）。
+    _ORGANIZE_HISTORY_STAGE = "organize_history_old_dedupe"
+
+    async def _stage_organize_history_key_widening(self) -> bool:
+        """把判重键从 ``source_path`` 扩为 ``(source_path, target_path)``。
+
+        多任务模式下同一个源目录可以整理到多个目标库，旧库的单列唯一约束
+        会让第二个目标库的历史写不进去（或覆盖前一条），导致每轮重复整理。
+        SQLite 无法 ALTER 掉 UNIQUE，只能重建表：
+
+        1. 这里把旧表改名为暂存名（数据先留着）；
+        2. ``create_all`` 按新模型建空表；
+        3. :meth:`_finish_organize_history_key_widening` 搬数据后删暂存表。
+
+        返回 ``True`` 表示有待搬运的暂存表。全程幂等：暂存表已存在
+        （上次启动中途崩溃）时直接进入搬运阶段。
+        """
+        engine = get_engine()
+        async with engine.begin() as conn:
+            staged = (
+                await conn.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name = :name"
+                    ),
+                    {"name": self._ORGANIZE_HISTORY_STAGE},
+                )
+            ).first()
+            if staged is not None:
+                return True
+
+            rows = (
+                await conn.execute(text("PRAGMA table_info(organize_history)"))
+            ).all()
+            if not rows:
+                return False  # 表不存在 → create_all 直接建新结构
+
+            indexes = (
+                await conn.execute(text("PRAGMA index_list(organize_history)"))
+            ).all()
+            for index in indexes:
+                # index_list 列：seq, name, unique, origin, partial
+                if not index[2]:
+                    continue
+                columns = [
+                    col[2]
+                    for col in (
+                        await conn.execute(
+                            text(f'PRAGMA index_info("{index[1]}")')
+                        )
+                    ).all()
+                ]
+                if columns == ["source_path"]:
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE organize_history RENAME TO "
+                            f"{self._ORGANIZE_HISTORY_STAGE}"
+                        )
+                    )
+                    logger.info(
+                        "organize_history 判重键待扩展为 (source_path, target_path)，"
+                        "已暂存旧表"
+                    )
+                    return True
+        return False
+
+    async def _finish_organize_history_key_widening(self) -> None:
+        """把暂存表的数据搬回新表后删除暂存表（幂等，``INSERT OR IGNORE``）。"""
+        engine = get_engine()
+        stage = self._ORGANIZE_HISTORY_STAGE
+        async with engine.begin() as conn:
+            new_cols = {
+                row[1]
+                for row in (
+                    await conn.execute(text("PRAGMA table_info(organize_history)"))
+                ).all()
+            }
+            old_rows = (
+                await conn.execute(text(f"PRAGMA table_info({stage})"))
+            ).all()
+            common = [str(row[1]) for row in old_rows if row[1] in new_cols]
+            if common:
+                # ``created_at`` / ``updated_at`` 在模型里是非空列，老库行
+                # 可能为 NULL（ORM 默认值只在插入时补）——不兜底会被
+                # ``INSERT OR IGNORE`` 静默丢弃。
+                fallback = "COALESCE(\"{col}\", {alt}, datetime('now'))"
+                select_exprs = ", ".join(
+                    fallback.format(col=col, alt="organized_at")
+                    if col in ("created_at", "updated_at")
+                    else f'"{col}"'
+                    for col in common
+                )
+                cols = ", ".join(f'"{col}"' for col in common)
+                await conn.execute(
+                    text(
+                        f"INSERT OR IGNORE INTO organize_history ({cols}) "
+                        f"SELECT {select_exprs} FROM {stage}"
+                    )
+                )
+            await conn.execute(text(f"DROP TABLE {stage}"))
+            logger.info("organize_history 判重键已扩展为 (source_path, target_path)")
 
     async def _run_media_migrations(self) -> None:
         """媒体库域的幂等迁移（来自 strmmanger）。

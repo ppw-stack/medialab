@@ -42,6 +42,16 @@
   - 共享底层 `app/services/migration_pipeline.py` 保留供「网盘聚合」继续复用；日常多账号缓冲归拢统一走「网盘聚合」（`/aggregate`）。
   - **迁移步骤（升级镜像前完成）**：① 外部脚本改走「网盘聚合」的 `/aggregate` 接口；② 一次性存量搬家改用 `scripts/fetch_guangya_links.py` + `scripts/submit_guangya_links.py`（本版本已修复其导入，可直接运行）；③ 删除依赖 `resume_paused_migrations` 的巡检/告警项；④ `/migrations` 书签失效属预期，改用「整理与刮削」页。
 
+### 持久化变更
+
+- **`organize_history` 判重键由 `source_path` 扩为 `(source_path, target_path)`**
+  （多任务整理的前置修正）：同一源目录可整理到多个目标库，旧单列唯一约束
+  让第二个目标库的历史写不进去／覆盖前一条，导致每轮重复整理。SQLite 无法
+  `ALTER` 掉 UNIQUE，启动时 `DbBootstrap` 会把旧表改名为
+  `organize_history_old_dedupe` → `create_all` 建新表 → `INSERT OR IGNORE`
+  搬回全部行 → 删除暂存表。**数据不丢、无停机**；中途崩溃后下次启动自动续跑
+  （暂存表已存在时直接进入搬运阶段）。
+
 ### Versioning & Deprecation
 
 - **语义化版本影响：major**——移除了公开端点 `/api/migrations/*` 与定时作业 `resume_paused_migrations`。

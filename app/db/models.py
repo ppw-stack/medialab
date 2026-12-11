@@ -1224,14 +1224,17 @@ class ScrapeAlias(Base):
 
 
 class OrganizeHistory(Base):
-    """整理历史（每个源文件一条，用于判重与审计）。
+    """整理历史（每个「源文件 → 目标库」一条，用于判重与审计）。
 
     **输入是「源目录」不是「下载器任务」**——整理与下载器解耦：文件从哪来
     无所谓（BT 下载、手动拷贝、其它工具），把视频放进源目录就会被扫到。
 
-    **判重键是 ``source_path``**：同一个源文件只整理一次。重跑作业时靠这个
-    键跳过——比「目标文件是否存在」可靠（目标可能被用户手动删掉，但历史
-    仍在，此时应当**重新整理**而不是静默跳过）。
+    **判重键是 ``(source_path, target_path)``**：同一个源文件整理到同一个
+    目标位置只做一次。多任务模式下同一个源目录可以整理到多个目标库
+    （如 ``/downloads`` → ``/lib/movies`` 与 ``/downloads`` → ``/lib/tv``），
+    只按 ``source_path`` 唯一会让第二个目标库的历史写不进去／覆盖前一条。
+    重跑作业时靠这个键跳过——比「目标文件是否存在」可靠（目标可能被
+    用户手动删掉，但历史仍在，此时应当**重新整理**而不是静默跳过）。
 
     ``status`` 为 ``failed`` 时 :attr:`error` 记录原因，**失败必须点名**。
     """
@@ -1269,7 +1272,11 @@ class OrganizeHistory(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("source_path", name="uq_organize_history_source"),
+        UniqueConstraint(
+            "source_path",
+            "target_path",
+            name="uq_organize_history_source_target",
+        ),
         Index("idx_organize_history_status", "status"),
     )
 

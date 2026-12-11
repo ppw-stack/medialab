@@ -57,6 +57,63 @@ async def test_create_all_is_idempotent(db: None) -> None:
     await db_bootstrap.create_all()
 
 
+async def test_organize_history_dedupe_key_widening_keeps_rows(db: None) -> None:
+    """老库的单列唯一约束会被扩为 (source_path, target_path)，数据不丢。
+
+    SQLite 无法 ALTER 掉 UNIQUE，迁移是「改名 → create_all 建新表 → 搬数据」。
+    """
+    from app.db.bootstrap import db_bootstrap
+    from app.db.models import OrganizeHistory
+    from app.db.session import get_engine
+    from sqlalchemy import text
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP TABLE organize_history"))
+        await conn.execute(
+            text(
+                "CREATE TABLE organize_history ("
+                "id INTEGER PRIMARY KEY, source_path TEXT NOT NULL, "
+                "target_path TEXT, action VARCHAR(16) NOT NULL DEFAULT 'copy', "
+                "status VARCHAR(16) NOT NULL, media_type VARCHAR(16), "
+                "tmdb_id INTEGER, title TEXT, year INTEGER, season INTEGER, "
+                "episode INTEGER, error TEXT, organized_at VARCHAR(32), "
+                "created_at VARCHAR(32), updated_at VARCHAR(32), "
+                "CONSTRAINT uq_organize_history_source UNIQUE (source_path))"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO organize_history "
+                "(source_path, target_path, action, status) "
+                "VALUES ('/src/a.mkv', '/mnt/lib/a.mkv', 'copy', 'success')"
+            )
+        )
+        count = (
+            await conn.execute(text("SELECT count(*) FROM organize_history"))
+        ).scalar()
+        assert count == 1
+
+    await db_bootstrap.create_all()
+
+    async with session_scope() as session:
+        rows = list((await session.execute(select(OrganizeHistory))).scalars())
+        assert [(r.source_path, r.target_path) for r in rows] == [
+            ("/src/a.mkv", "/mnt/lib/a.mkv")
+        ]
+        # 同源不同目标可以并存（旧约束下这里会 IntegrityError）
+        session.add(
+            OrganizeHistory(
+                source_path="/src/a.mkv",
+                target_path="/mnt/lib2/a.mkv",
+                action="copy",
+                status="success",
+            )
+        )
+
+    await db_bootstrap.create_all()  # 幂等：暂存表已消费，不再动表
+
+
 async def test_driver_media_exts_defaults(db: None) -> None:
     """新建存储源不传后缀时，三列都拿到 domain 层的默认清单。
 
