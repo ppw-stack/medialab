@@ -176,7 +176,9 @@ async def _record_history(
     重复写；所以读取用 ``scalars().all()`` 取首条并清掉多余行——用
     ``scalar_one_or_none()`` 命中多行会抛 ``MultipleResultsFound``，
     让整个整理作业失败，而不只是重试这个文件。加 ``order_by(id)`` 让
-    「保留哪一条」可预期（否则返回顺序没有契约，审计日志会随机）。
+    「保留哪一条」可预期（否则返回顺序没有契约，审计日志会随机）；删除
+    多余行前先打 warning（资源 + 操作 + 两个 id），这是线上唯一能暴露该
+    并发异常的信号，静默删除会让冲突无从统计、被删记录无从追溯。
     """
     from app.core.timeutils import bj_now
 
@@ -195,6 +197,18 @@ async def _record_history(
         ).scalars().all()
         row = rows[0] if rows else None
         for duplicate in rows[1:]:
+            # 走到这里说明真出现了并发重复写：唯一约束没拦住（NULL 互不相等），
+            # 这是线上唯一能暴露该异常的信号，先留审计日志（资源 + 操作）再删，
+            # 否则运维既看不到冲突频次，也追溯不到被删掉的是哪一行。
+            logger.warning(
+                "organize_history 发现重复历史行，保留首条并删除多余行",
+                extra={
+                    "source_path": source_path,
+                    "target_path": target_path,
+                    "kept_id": row.id if row is not None else None,
+                    "duplicate_id": duplicate.id,
+                },
+            )
             await session.delete(duplicate)
         values = {
             "target_path": target_path,

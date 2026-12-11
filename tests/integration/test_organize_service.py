@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -399,8 +400,11 @@ async def test_organized_source_paths_escapes_like_wildcards(db) -> None:
     assert await _organized_source_paths(Path("/mnt/mediaXlibrary")) == {"/src/a.mkv"}
 
 
-async def test_record_history_merges_duplicate_null_target_rows(db) -> None:
-    """并发的 ``(source_path, NULL)`` 重复行不会让 upsert 抛 MultipleResultsFound。"""
+async def test_record_history_merges_duplicate_null_target_rows(db, caplog) -> None:
+    """并发的 ``(source_path, NULL)`` 重复行不会让 upsert 抛 MultipleResultsFound。
+
+    删除多余行必须先留审计日志：这是线上唯一能暴露并发重复写的信号。
+    """
     from app.db.models import OrganizeHistory
     from app.services.organize_service import _record_history
     from sqlalchemy import select
@@ -427,14 +431,17 @@ async def test_record_history_merges_duplicate_null_target_rows(db) -> None:
             )
         )
     async with session_scope() as session:
-        first_id = (
-            await session.execute(
-                select(OrganizeHistory.id)
-                .where(OrganizeHistory.source_path == "/src/dup.mkv")
-                .order_by(OrganizeHistory.id)
-            )
-        ).scalars().first()
-    assert first_id is not None
+        ids = list(
+            (
+                await session.execute(
+                    select(OrganizeHistory.id)
+                    .where(OrganizeHistory.source_path == "/src/dup.mkv")
+                    .order_by(OrganizeHistory.id)
+                )
+            ).scalars()
+        )
+    assert len(ids) == 2
+    first_id, duplicate_id = ids
 
     await _record_history(
         source_path="/src/dup.mkv",
@@ -463,6 +470,17 @@ async def test_record_history_merges_duplicate_null_target_rows(db) -> None:
     assert len(rows) == 1, "重复的失败记录应被合并成一条"
     assert rows[0].id == first_id, "应保留 id 最小的那条，顺序可预期"
     assert rows[0].error == "新错误"
+    # 删除前必须留审计日志（结构化上下文，便于统计与追溯）
+    audits = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "organize_history 发现重复历史行" in r.message
+    ]
+    assert len(audits) == 1, "删除重复行必须打一条 warning 审计日志"
+    assert audits[0].source_path == "/src/dup.mkv"
+    assert audits[0].target_path is None
+    assert audits[0].kept_id == first_id
+    assert audits[0].duplicate_id == duplicate_id
 
 
 # ------------------------------------------------------------------ 源目录
