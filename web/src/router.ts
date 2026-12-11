@@ -8,7 +8,7 @@ import { useAuthStore } from './stores/auth';
  *
  * - 辅种域 —— `/sites` `/downloaders` `/torrent-index` `/cross-seed`
  *   （`/` 重定向到 `/sites`）
- * - 媒体库域 —— `/drivers` `/aggregate` `/library` `/migrations` `/scrape`
+ * - 媒体库域 —— `/drivers` `/aggregate` `/library` `/scrape`
  *   `/uploads` `/health` `/dav-users` `/media-settings`
  * - 系统 —— `/scheduler`（定时任务）/ `/settings`（设置）
  *
@@ -82,11 +82,6 @@ const routes: RouteRecordRaw[] = [
         path: 'library',
         name: 'library',
         component: () => import('./pages/media/LibraryPage.vue'),
-      },
-      {
-        path: 'migrations',
-        name: 'migrations',
-        component: () => import('./pages/media/MigrationsPage.vue'),
       },
       { path: 'scrape', name: 'scrape', component: () => import('./pages/media/ScrapePage.vue') },
       {

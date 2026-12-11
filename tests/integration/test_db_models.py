@@ -57,6 +57,188 @@ async def test_create_all_is_idempotent(db: None) -> None:
     await db_bootstrap.create_all()
 
 
+async def test_organize_history_dedupe_key_widening_keeps_rows(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """老库的单列唯一约束会被扩为 (source_path, target_path)，数据不丢。
+
+    SQLite 无法 ALTER 掉 UNIQUE，迁移是「改名 → create_all 建新表 → 搬数据」。
+    老表带着显式索引 ``idx_organize_history_status``（RENAME 不会改名，
+    不先删会让 create_all 报 already exists → 启动崩溃循环）；
+    NULL 的 ``created_at`` / ``updated_at`` 用北京时间兜底。
+    """
+    from app.db.bootstrap import db_bootstrap
+    from app.db.models import OrganizeHistory
+    from app.db.session import get_engine
+    from sqlalchemy import text
+
+    monkeypatch.setattr("app.core.timeutils.bj_now", lambda: "2099-01-01 12:00:00")
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP TABLE organize_history"))
+        await conn.execute(
+            text(
+                "CREATE TABLE organize_history ("
+                "id INTEGER PRIMARY KEY, source_path TEXT NOT NULL, "
+                "target_path TEXT, action VARCHAR(16) NOT NULL DEFAULT 'copy', "
+                "status VARCHAR(16) NOT NULL, media_type VARCHAR(16), "
+                "tmdb_id INTEGER, title TEXT, year INTEGER, season INTEGER, "
+                "episode INTEGER, error TEXT, organized_at VARCHAR(32), "
+                "created_at VARCHAR(32), updated_at VARCHAR(32), "
+                "CONSTRAINT uq_organize_history_source UNIQUE (source_path))"
+            )
+        )
+        # 老库上已有显式索引：RENAME 不改索引名，必须先 DROP 才能重建
+        await conn.execute(
+            text(
+                "CREATE INDEX idx_organize_history_status "
+                "ON organize_history(status)"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO organize_history "
+                "(source_path, target_path, action, status) "
+                "VALUES ('/src/a.mkv', '/mnt/lib/a.mkv', 'copy', 'success')"
+            )
+        )
+        count = (
+            await conn.execute(text("SELECT count(*) FROM organize_history"))
+        ).scalar()
+        assert count == 1
+
+    await db_bootstrap.create_all()
+
+    async with session_scope() as session:
+        rows = list((await session.execute(select(OrganizeHistory))).scalars())
+        assert [(r.source_path, r.target_path) for r in rows] == [
+            ("/src/a.mkv", "/mnt/lib/a.mkv")
+        ]
+        # NULL 时间列按北京时间兜底（不能是 SQLite 的 UTC datetime('now')）
+        assert rows[0].created_at == "2099-01-01 12:00:00"
+        assert rows[0].updated_at == "2099-01-01 12:00:00"
+        # 同源不同目标可以并存（旧约束下这里会 IntegrityError）
+        session.add(
+            OrganizeHistory(
+                source_path="/src/a.mkv",
+                target_path="/mnt/lib2/a.mkv",
+                action="copy",
+                status="success",
+            )
+        )
+
+    # 新表上索引两侧都要对：状态索引重建成功、复合唯一约束在位
+    async with engine.begin() as conn:
+        index_rows = (
+            await conn.execute(text("PRAGMA index_list(organize_history)"))
+        ).all()
+        index_cols: dict[str, list[str]] = {}
+        for row in index_rows:
+            cols = [
+                str(col[2])
+                for col in (
+                    await conn.execute(text(f'PRAGMA index_info("{row[1]}")'))
+                ).all()
+            ]
+            index_cols[str(row[1])] = cols
+    assert "idx_organize_history_status" in index_cols
+    assert ["source_path", "target_path"] in index_cols.values(), index_cols
+
+    await db_bootstrap.create_all()  # 幂等：暂存表已消费，不再动表
+
+    async with session_scope() as session:
+        rows = list((await session.execute(select(OrganizeHistory))).scalars())
+        assert len(rows) == 2, "迁移 + 新增后应保留两条（幂等重建不能丢数据）"
+        assert {(r.source_path, r.target_path) for r in rows} == {
+            ("/src/a.mkv", "/mnt/lib/a.mkv"),
+            ("/src/a.mkv", "/mnt/lib2/a.mkv"),
+        }
+
+
+async def test_organize_history_stage_without_common_columns_is_kept(
+    db: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """暂存表与新表零共同列时不 DROP：宁可留表续跑，也不能静默丢数据。"""
+    from app.db.bootstrap import db_bootstrap
+    from app.db.session import get_engine
+    from sqlalchemy import text
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP TABLE organize_history"))
+        # 模拟被手工改坏的暂存表：与模型列零交集
+        await conn.execute(
+            text("CREATE TABLE organize_history_old_dedupe (legacy_col TEXT)")
+        )
+        await conn.execute(
+            text("INSERT INTO organize_history_old_dedupe VALUES ('keep-me')")
+        )
+    with caplog.at_level("ERROR", logger="app.db.bootstrap"):
+        await db_bootstrap.create_all()
+    assert any("无共同列" in r.getMessage() for r in caplog.records), (
+        [r.getMessage() for r in caplog.records]
+    )
+    async with engine.begin() as conn:
+        left = (
+            await conn.execute(
+                text("SELECT count(*) FROM organize_history_old_dedupe")
+            )
+        ).scalar()
+    assert left == 1, "暂存表与数据都必须保留，供下次启动续跑"
+
+
+async def test_organize_history_stage_kept_when_rows_were_dropped(
+    db: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``INSERT OR IGNORE`` 吞掉行时不 DROP 暂存表：它是唯一数据副本。"""
+    from app.db.bootstrap import db_bootstrap
+    from app.db.session import get_engine
+    from sqlalchemy import text
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP TABLE organize_history"))
+        # 暂存表里两行判重键完全相同：新表只收得下一行，计数必然不一致
+        await conn.execute(
+            text(
+                "CREATE TABLE organize_history_old_dedupe ("
+                "id INTEGER PRIMARY KEY, source_path TEXT NOT NULL, "
+                "target_path TEXT, action VARCHAR(16) NOT NULL DEFAULT 'copy', "
+                "status VARCHAR(16) NOT NULL, media_type VARCHAR(16), "
+                "tmdb_id INTEGER, title TEXT, year INTEGER, season INTEGER, "
+                "episode INTEGER, error TEXT, organized_at VARCHAR(32), "
+                "created_at VARCHAR(32) NOT NULL DEFAULT '2026-01-01 00:00:00', "
+                "updated_at VARCHAR(32) NOT NULL DEFAULT '2026-01-01 00:00:00')"
+            )
+        )
+        for _ in range(2):
+            await conn.execute(
+                text(
+                    "INSERT INTO organize_history_old_dedupe "
+                    "(source_path, target_path, action, status) "
+                    "VALUES ('/src/dup.mkv', '/mnt/lib/dup.mkv', 'copy', 'success')"
+                )
+            )
+    with caplog.at_level("WARNING", logger="app.db.bootstrap"):
+        await db_bootstrap.create_all()
+    assert any(
+        "暂存表" in r.getMessage() and "有 2 行" in r.getMessage()
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+    async with engine.begin() as conn:
+        left = (
+            await conn.execute(
+                text("SELECT count(*) FROM organize_history_old_dedupe")
+            )
+        ).scalar()
+        migrated = (
+            await conn.execute(text("SELECT count(*) FROM organize_history"))
+        ).scalar()
+    assert left == 2, "有行被丢弃时必须保留暂存表"
+    assert migrated == 1
+
+
 async def test_driver_media_exts_defaults(db: None) -> None:
     """新建存储源不传后缀时，三列都拿到 domain 层的默认清单。
 

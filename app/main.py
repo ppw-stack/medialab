@@ -194,6 +194,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         scheduler_center.start()
         register_jobs(factory)
+        from app.services import scrape_tasks
+
+        await scrape_tasks.sync_all_schedules()
 
     # ============================================================ 媒体库域
     #
@@ -298,6 +301,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.dav_enabled:
             await dav_auditor.close()
         await watch_manager.stop_all()
+        from app.services import scan_trigger
+
+        scan_trigger.cancel_all()
         # 租约必须在 dispose_db() 之前释放——释放要写 DB；且要先停心跳。
         instance_lease = getattr(app.state, "instance_lease", None)
         if instance_lease is not None:
@@ -368,7 +374,6 @@ def _mount_routes(app: FastAPI) -> None:
         env_settings,
         health,
         media,
-        migrations,
         redirect,
         scan_jobs,
         scheduler,
@@ -405,7 +410,6 @@ def _mount_routes(app: FastAPI) -> None:
         scrape.router,
         health.router,
         scan_jobs.router,
-        migrations.router,
         upload_tasks.router,
         dav_users.router,
         # 中转路由挂根路径：/302/<media_id>/<sig>

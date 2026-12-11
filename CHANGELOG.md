@@ -32,10 +32,46 @@
     新建成功后自动进入该目录（「指定存储源」同时选中；聚合子目录仍需点
     「使用此目录」确认）。
 
+### Removed (BREAKING CHANGE)
+
+- **下线「迁移」（光鸭 → 光鸭手动搬家）功能与页面**
+  （受影响调用方：调用 `/api/migrations/*` 的外部脚本、依赖 `resume_paused_migrations` 的运维巡检、收藏 `/migrations` 书签的用户；迁移步骤见本节末）：
+  - 移除后端端点 `/api/migrations/*`（`sources` / `targets` / `run` / `jobs` / `cancel` / `resume`）及服务模块 `migration.py`、`migration_jobs.py`、`migration_link_cache.py`；
+  - 移除定时作业 `resume_paused_migrations`（迁移额度续传）及 `MigrationPausedJob` ORM 模型（既有 `migration_paused_jobs` 表保留无害，不破坏回滚）；
+  - 移除前端「迁移」（`/migrations`）页面与侧边栏入口；
+  - 共享底层 `app/services/migration_pipeline.py` 保留供「网盘聚合」继续复用；日常多账号缓冲归拢统一走「网盘聚合」（`/aggregate`）。
+  - **迁移步骤（升级镜像前完成）**：① 外部脚本改走「网盘聚合」的 `/aggregate` 接口；② 一次性存量搬家改用 `scripts/fetch_guangya_links.py` + `scripts/submit_guangya_links.py`（本版本已修复其导入，可直接运行）；③ 删除依赖 `resume_paused_migrations` 的巡检/告警项；④ `/migrations` 书签失效属预期，改用「整理与刮削」页。
+
+### 持久化变更
+
+- **`organize_history` 判重键由 `source_path` 扩为 `(source_path, target_path)`**
+  （多任务整理的前置修正）：同一源目录可整理到多个目标库，旧单列唯一约束
+  让第二个目标库的历史写不进去／覆盖前一条，导致每轮重复整理。SQLite 无法
+  `ALTER` 掉 UNIQUE，启动时 `DbBootstrap` 会把旧表改名为
+  `organize_history_old_dedupe` → `create_all` 建新表 → `INSERT OR IGNORE`
+  搬回全部行 → 删除暂存表。**数据不丢、无停机**；中途崩溃后下次启动自动续跑
+  （暂存表已存在时直接进入搬运阶段）。
+  **上线与回滚**：
+  1. **升级前备份**数据库文件（`data/*.db`）——这是唯一需要提前做的动作；
+  2. 搬运在启动时**自动执行**，无开关、不依赖手工脚本；搬运行数与暂存表不一致时
+     保留暂存表并打 `organize_history 判重键扩展未完成` 警告，下次启动重试；
+  3. **回滚到旧镜像前先去重**：新键允许同一 `source_path` 有多行，旧代码按单列
+     `scalar_one_or_none()` 取值，超过一行会抛 `MultipleResultsFound` 让整理任务
+     整体失败：
+
+     ```sql
+     DELETE FROM organize_history
+     WHERE id NOT IN (SELECT MAX(id) FROM organize_history GROUP BY source_path);
+     ```
+
+     或直接清空该表——旧判重语义下重跑一次整理即可，代价只是重复整理；
+  4. 旧镜像启动后若发现残留暂存表 `organize_history_old_dedupe`，确认数据已搬完
+     再手工 `DROP TABLE`；若搬运反复失败，**还原备份 + 旧镜像启动**即可回退。
+
 ### Versioning & Deprecation
 
-- **语义化版本影响：minor**——仅新增端点与可选的面板能力，未改变任何
-  既有端点的状态码或响应体语义。弃用项：无。
+- **语义化版本影响：major**——移除了公开端点 `/api/migrations/*` 与定时作业 `resume_paused_migrations`。
+- **弃用时间线：无兼容期**——旧端点自本次发布起立即 404，调用方须在升级镜像前完成上述迁移步骤；端点与作业名的行为对照见 [3.0.0] 的「旧作业名的端点行为」与 [2.0.0] 的状态码语义说明。
 
 ## [3.1.0] - 2026-11-26
 

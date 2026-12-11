@@ -69,15 +69,23 @@ async def _scraped_scope_keys() -> set[str]:
     return {key for key, status in rows if status == ScrapeStatus.SCRAPED}
 
 
-async def run_scrape_metadata() -> dict[str, Any]:
-    """刮削作业入口。
+async def run_scrape_metadata(
+    *,
+    library_root: Path | None = None,
+    policy: str | None = None,
+    ignore_global_switch: bool = False,
+) -> dict[str, Any]:
+    """刮削作业入口（支持全局作业与多任务覆盖参数）。
 
+    :param library_root: 媒体库根目录；``None`` 时回落全局配置。
+    :param policy: 刮削产物覆盖策略；``None`` 时回落全局运行时参数。
+    :param ignore_global_switch: 为 ``True`` 时跳过「启用刮削」全局开关
+        （多任务调度已经由任务自身的启停控制）。
     :return: ``{"summary": str, "steps": [JobStep]}``
     """
     steps: list[JobStep] = []
 
-    enabled = _runtime_flag("scrape_enabled")
-    if not enabled:
+    if not ignore_global_switch and not _runtime_flag("scrape_enabled"):
         return {
             "summary": "刮削未启用（运行参数「启用刮削」为关闭）",
             "steps": [JobStep("刮削", "skip", None, "未启用")],
@@ -88,11 +96,34 @@ async def run_scrape_metadata() -> dict[str, Any]:
             "steps": [JobStep("刮削", "skip", None, "未配置 TMDB API Key")],
         }
 
-    root = _library_root()
+    root = library_root if library_root is not None else _library_root()
     if root is None:
         return {
             "summary": "未配置本地媒体库目录，刮削不可用",
             "steps": [JobStep("刮削", "skip", None, "未配置本地媒体库目录")],
+        }
+    # 媒体库根通常是 NAS / CIFS 挂载点：同步 stat 一旦挂载卡死会阻塞事件循环，
+    # 面板与健康检查一起假死。改为线程里执行并加超时（AGENTS.md 2026-11-06 事故）。
+    try:
+        root_exists = await asyncio.wait_for(
+            asyncio.to_thread(root.is_dir), timeout=5.0
+        )
+    except (TimeoutError, OSError) as exc:
+        # 超时（挂载卡死）与目录不存在都会落到这里：必须留痕并区分类型，
+        # 否则线上无法判断是配置写错还是 NAS 挂了。
+        logger.warning(
+            "媒体库根目录探测失败（按不可访问处理）：root=%s cause=%s: %s",
+            root,
+            type(exc).__name__,
+            exc,
+            # JSON 日志模式会把这些并入结构化字段，便于按 cause 统计频次
+            extra={"root": str(root), "cause": type(exc).__name__},
+        )
+        root_exists = False
+    if not root_exists:
+        return {
+            "summary": f"媒体库目录不存在或不可访问：{root}",
+            "steps": [JobStep("刮削", "fail", 0, f"目录不存在：{root}")],
         }
 
     videos = await asyncio.to_thread(_collect_videos, root)
@@ -102,7 +133,7 @@ async def run_scrape_metadata() -> dict[str, Any]:
             "steps": [JobStep("刮削", "skip", 0, "没有视频文件")],
         }
 
-    policy = ScrapeService.policy()
+    effective_policy = policy if policy is not None else ScrapeService.policy()
     done_keys = await _scraped_scope_keys()
     service = ScrapeService()
     items: list[JobStepItem] = []
@@ -120,11 +151,13 @@ async def run_scrape_metadata() -> dict[str, Any]:
                 )
             else:
                 key = f"movie|{path.parent}"
-            if key in done_keys:
+            if effective_policy != "overwrite" and key in done_keys:
                 skip_count += 1
                 continue
             try:
-                status, detail, _ = await service.scrape_video(path, policy=policy)
+                status, detail, _ = await service.scrape_video(
+                    path, policy=effective_policy
+                )
             except Exception as exc:
                 status, detail = "fail", f"{type(exc).__name__}: {exc}"
             if status == "ok":

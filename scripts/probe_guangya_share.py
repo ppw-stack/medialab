@@ -40,7 +40,7 @@ from app.core.config import get_settings
 from app.db.models import Driver
 from app.db.session import init_db, session_scope
 from app.services.driver_factory import build_driver
-from app.services.migration import persist_guangya_credential
+from app.services.driver_service import persist_guangya_credential
 from sqlalchemy import select
 
 #: 源（副盘）：小号2——它的「影视」下有大量 nfo/jpg 小文件

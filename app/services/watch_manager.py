@@ -56,7 +56,7 @@ from app.core.logging import get_logger
 from app.db.models import Driver
 from app.db.models import UploadTask as UploadTaskRow
 from app.db.session import session_scope
-from app.services import aggregate_staging, aggregate_upload
+from app.services import aggregate_staging, aggregate_upload, scan_trigger
 from app.services.aggregate_upload import LandingCandidate
 from app.services.cloud_index import CloudDirIndex
 from app.services.upload_filter import relative_to_root, should_skip
@@ -163,6 +163,8 @@ _SYNC_TASKS: dict[int, asyncio.Task[None]] = {}
 #:
 #: 非空 = 这个任务的目标是**聚合组**（落点由分配器在组内副盘之间挑选）。
 _LANDINGS: dict[int, _Landing] = {}
+#: 非聚合模式任务的目标驱动 id（用于上传完成后防抖触发 STRM 扫描）
+_TARGET_DRIVER_IDS: dict[int, int] = {}
 
 #: 候选缓存的有效期（秒）——避免每个文件都查一次 DB
 _CANDIDATES_TTL_SEC = 60.0
@@ -445,6 +447,7 @@ async def start_watcher(
             + (f" / 子目录「{landing.sub_path}」" if landing.sub_path else "")
         )
     else:
+        _TARGET_DRIVER_IDS[task_id] = driver_id
         ctx = SyncContext(
             driver=driver,
             uploader=uploader,
@@ -547,6 +550,7 @@ async def stop_watcher(task_id: int) -> None:
     _CONTEXTS.pop(task_id, None)
     # 落点与它的组级幂等索引**一起清**（索引挂在落点上）
     _LANDINGS.pop(task_id, None)
+    _TARGET_DRIVER_IDS.pop(task_id, None)
     _SYNC_LOCKS.pop(task_id, None)
     _INFLIGHT.pop(task_id, None)
     _OVERFLOW.pop(task_id, None)
@@ -1165,6 +1169,7 @@ async def _process_one(
             runtime.log(
                 f"✅ 已上传：{rel_path}（{outcome.size / 1024**2:.1f} MB）{note}"
             )
+            _schedule_upload_scan(task_id, reason="数据同步上传完成")
         elif outcome.status == RESULT_OVERWRITTEN:
             runtime.total_uploaded += 1
             runtime.total_bytes += outcome.size
@@ -1174,6 +1179,7 @@ async def _process_one(
             runtime.log(
                 f"♻️ 已覆盖：{rel_path}（{outcome.size / 1024**2:.1f} MB）{note}"
             )
+            _schedule_upload_scan(task_id, reason="数据同步覆盖完成")
         elif outcome.status == RESULT_UNCHANGED:
             note = "（本地删除中）" if outcome.local_deleted else (
                 f"（{outcome.reason}）" if outcome.reason else ""
@@ -1229,7 +1235,7 @@ async def _sync_now_inner(task_id: int, runtime: Any, watcher: Any) -> dict[str,
     ctx = _CONTEXTS.get(task_id)
     if ctx is None:
         raise DriverError("上传上下文不存在", kind="config")
-    return await _run_full_sync(
+    summary = await _run_full_sync(
         task_id=task_id,
         runtime=runtime,
         watcher=watcher,
@@ -1240,6 +1246,31 @@ async def _sync_now_inner(task_id: int, runtime: Any, watcher: Any) -> dict[str,
         upload_fn=_upload_with_switch,
         make_progress_fn=_make_progress,
     )
+    if (summary.get("uploaded", 0) + summary.get("overwritten", 0)) > 0:
+        _schedule_upload_scan(
+            task_id,
+            reason="全量同步完成",
+            debounce_sec=scan_trigger.BATCH_DEBOUNCE_SEC,
+        )
+    return summary
+
+
+def _schedule_upload_scan(
+    task_id: int,
+    *,
+    reason: str,
+    debounce_sec: float = scan_trigger.DEFAULT_DEBOUNCE_SEC,
+) -> None:
+    """非聚合模式上传落盘后，防抖预约目标存储源的 STRM 扫描。"""
+    if task_id in _LANDINGS:
+        return
+    target_driver_id = _TARGET_DRIVER_IDS.get(task_id)
+    if target_driver_id is not None:
+        scan_trigger.schedule_auto_scan(
+            target_driver_id,
+            reason=reason,
+            debounce_sec=debounce_sec,
+        )
 
 
 __all__ = [

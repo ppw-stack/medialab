@@ -65,7 +65,7 @@ from app.core.config import get_settings
 from app.db.models import Driver
 from app.db.session import init_db, session_scope
 from app.services.driver_factory import build_driver
-from app.services.migration import persist_guangya_credential
+from app.services.driver_service import persist_guangya_credential
 from sqlalchemy import select
 
 #: 分享根目录的候选名（平台投放时用过两个）

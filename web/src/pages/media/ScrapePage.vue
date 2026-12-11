@@ -1,256 +1,139 @@
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="媒体库 · MEDIA"
+      eyebrow="入库流水线 · PIPELINE"
       title="整理与刮削"
-      sub="下载完成的种子 → 识别 → 标准媒体库结构 + NFO / 图片"
+      sub="多任务定时调度：源目录视频 → TMDB 识别 → 规范媒体库结构 + NFO / 图片"
       compact
     />
 
-    <!--
-      配置区：**始终可见**（与离线下载页同一模式）。
-
-      配置存 DB（``app_env_settings`` / ``app_runtime_params``），改完立即
-      生效——作业每轮执行前读最新值，不用重启容器。
-    -->
+    <!-- 多任务定时调度列表 -->
     <a-card size="small" class="tip">
       <template #title>
-        配置
-        <a-tag :color="config?.ready ? 'green' : 'orange'" class="cfg-tag">
-          {{ config?.ready ? '已就绪' : '未就绪' }}
-        </a-tag>
+        定时任务
+        <a-tag color="blue" class="cfg-tag">{{ tasks.length }} 条</a-tag>
       </template>
       <template #extra>
-        <a-button size="small" type="primary" ghost :loading="saving" @click="saveConfig">
-          保存配置
-        </a-button>
+        <a-space>
+          <a-button size="small" :loading="loadingTasks" @click="loadTasks">刷新</a-button>
+          <a-button size="small" type="primary" @click="openCreateTask">新建任务</a-button>
+        </a-space>
       </template>
 
-      <a-alert v-if="config && !config.ready" type="warning" show-icon class="mb">
-        <template #message>配齐下面几项即可启用</template>
-        <template #description>
-          配置保存在数据库里，<b>改完立即生效</b>——不用改 <code>.env</code>、
-          不用重启容器。需要的条件： <b>① TMDB API Key</b>（themoviedb.org 免费申请）、
-          <b>② 本地媒体库目录</b>（容器内绝对路径）、
-          <b>③ 下载器与 tag 过滤</b>（圈定要整理的种子，避免误动辅种库）。
-        </template>
-      </a-alert>
-
-      <a-row :gutter="[12, 8]" :wrap="true">
-        <a-col :xs="24" :md="8">
-          <div class="param">
-            <div class="param-label">
-              ① TMDB API Key
-              <a-tag v-if="config?.has_key" color="green" class="mini">已配置</a-tag>
-            </div>
-            <a-input-password
-              v-model:value="form.tmdbApiKey"
-              :placeholder="config?.has_key ? '已配置（留空 = 不修改）' : 'TMDB → Settings → API'"
-            />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="8">
-          <div class="param">
-            <div class="param-label">② 本地媒体库目录</div>
-            <a-input v-model:value="form.mediaLibraryDir" placeholder="/media/library" />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="8">
-          <div class="param">
-            <div class="param-label">
-              ③ 整理源目录
-              <a-tooltip
-                title="要整理的视频来源目录（逗号分隔多个）。文件从哪来无所谓——放进源目录就会被扫描、识别、整理到媒体库。建议与辅种下载目录物理分开"
-              >
-                <QuestionCircleOutlined class="param-help" />
-              </a-tooltip>
-            </div>
-            <a-input
-              v-model:value="form.sourceDirs"
-              placeholder="/downloads/media,/data/incoming"
-            />
-          </div>
-        </a-col>
-      </a-row>
-
-      <a-row :gutter="[12, 8]" :wrap="true" style="margin-top: 8px">
-        <a-col :xs="24" :md="6">
-          <div class="param">
-            <div class="param-label">刮削开关</div>
-            <a-radio-group v-model:value="form.scrapeEnabled">
-              <a-radio-button :value="0">关闭</a-radio-button>
-              <a-radio-button :value="1">开启</a-radio-button>
-            </a-radio-group>
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="6">
-          <div class="param">
-            <div class="param-label">产物已存在时</div>
-            <a-radio-group v-model:value="form.scrapePolicy">
-              <a-radio-button :value="0">仅补缺</a-radio-button>
-              <a-radio-button :value="1">覆盖</a-radio-button>
-            </a-radio-group>
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="6">
-          <div class="param">
-            <div class="param-label">整理开关</div>
-            <a-radio-group v-model:value="form.organizeEnabled">
-              <a-radio-button :value="0">关闭</a-radio-button>
-              <a-radio-button :value="1">开启</a-radio-button>
-            </a-radio-group>
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="6">
-          <div class="param">
-            <div class="param-label">整理动作</div>
-            <a-radio-group v-model:value="form.organizeAction">
-              <a-radio-button :value="0">复制（源保留）</a-radio-button>
-              <a-radio-button :value="1">移动（删源文件）</a-radio-button>
-            </a-radio-group>
-          </div>
-        </a-col>
-      </a-row>
-
-      <a-alert type="warning" show-icon class="mb" style="margin-top: 8px">
+      <a-alert v-if="config && !config.has_key" type="warning" show-icon class="mb">
         <template #message>
-          移动会删掉下载器目录里的源文件——做种中的任务会变成 missingFiles，
-          只对<b>非辅种</b>下载器使用。
+          尚未配置 TMDB API Key，请先前往
+          <router-link to="/settings">系统 → 设置</router-link>
+          配置凭据。
         </template>
       </a-alert>
-    </a-card>
-
-    <a-card size="small" title="手动刮削" class="tip">
-      <a-row :gutter="[12, 8]" :wrap="true">
-        <a-col :xs="24" :md="14">
-          <a-input
-            v-model:value="scrapePath"
-            placeholder="视频文件绝对路径（如 /media/library/Movie Name (2025)/Movie.mkv）"
-          />
-        </a-col>
-        <a-col :xs="24" :md="4">
-          <a-input-number
-            v-model:value="scrapeTmdbId"
-            placeholder="TMDB ID"
-            style="width: 100%"
-            :min="1"
-          />
-        </a-col>
-        <a-col :xs="24" :md="3">
-          <a-button
-            type="primary"
-            ghost
-            :loading="scraping"
-            :disabled="!scrapePath.trim()"
-            @click="scrapeFile"
-          >
-            刮削（覆盖）
-          </a-button>
-        </a-col>
-        <a-col :xs="24" :md="3">
-          <a-checkbox v-model:checked="scrapeRemember" :disabled="!scrapeTmdbId">
-            记住此修正
-          </a-checkbox>
-        </a-col>
-      </a-row>
-      <div class="muted" style="margin-top: 8px">
-        走<b>覆盖</b>策略——手动点按钮通常是想重刮。识别错了可填 TMDB ID 强制指定；
-        勾选「记住此修正」会把该标题与 TMDB ID 存进<b>识别别名</b>，下次同标题直接命中
-        （不再靠搜索猜）。
-      </div>
-    </a-card>
-
-    <a-card size="small" title="识别别名" class="tip">
-      <template #extra>
-        <a-button size="small" @click="loadAliases">刷新</a-button>
-      </template>
-
-      <a-alert type="info" show-icon class="mb">
-        <template #message>
-          别名在识别时<b>优先于搜索</b>——固化一次，永久生效。 适用于：TMDB
-          的中文译名很机械、或自动识别选错了剧。
-        </template>
-      </a-alert>
-
-      <a-row :gutter="[12, 8]" :wrap="true">
-        <a-col :xs="24" :md="8">
-          <div class="param">
-            <div class="param-label">标题</div>
-            <a-input v-model:value="aliasForm.aliasText" placeholder="文件里解析出的标题" />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="4">
-          <div class="param">
-            <div class="param-label">TMDB ID</div>
-            <a-input-number
-              v-model:value="aliasForm.tmdbId"
-              style="width: 100%"
-              :min="1"
-              placeholder="如 288328"
-            />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="4">
-          <div class="param">
-            <div class="param-label">类型</div>
-            <a-select
-              v-model:value="aliasForm.mediaType"
-              :options="[
-                { value: '', label: '不限' },
-                { value: 'movie', label: '电影' },
-                { value: 'tv', label: '剧集' },
-              ]"
-            />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="5">
-          <div class="param">
-            <div class="param-label">备注</div>
-            <a-input v-model:value="aliasForm.note" placeholder="为什么改" />
-          </div>
-        </a-col>
-        <a-col :xs="24" :md="3">
-          <div class="param">
-            <a-button
-              type="primary"
-              ghost
-              :loading="savingAlias"
-              :disabled="!aliasForm.aliasText.trim() || !aliasForm.tmdbId"
-              @click="saveAlias"
-            >
-              保存别名
-            </a-button>
-          </div>
-        </a-col>
-      </a-row>
 
       <a-table
-        v-if="aliases.length"
-        style="margin-top: 12px"
+        v-if="tasks.length"
         size="small"
-        :columns="aliasColumns"
-        :data-source="aliases"
+        :columns="taskColumns"
+        :data-source="tasks"
+        :loading="loadingTasks"
         :pagination="false"
         row-key="id"
+        :scroll="{ x: 960 }"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-popconfirm
-              title="删除这条别名？"
-              ok-text="删除"
-              cancel-text="取消"
-              @confirm="removeAlias(record.id)"
-            >
-              <a-button size="small" danger type="link">删除</a-button>
-            </a-popconfirm>
+          <template v-if="column.key === 'name'">
+            <div class="task-name-cell">
+              <strong>{{ record.name }}</strong>
+              <a-tag :color="record.mode === 'organize' ? 'purple' : 'blue'" class="mini">
+                {{ record.mode === 'organize' ? '整理 + 刮削' : '仅刮削' }}
+              </a-tag>
+              <a-tag v-if="record.running" color="processing" class="mini">运行中</a-tag>
+            </div>
+          </template>
+
+          <template v-else-if="column.key === 'paths'">
+            <div class="path-cell">
+              <div v-if="record.mode === 'organize'" class="path-line">
+                <span class="muted">源：</span><code>{{ record.source_dir }}</code>
+              </div>
+              <div class="path-line">
+                <span class="muted">库：</span><code>{{ record.target_dir }}</code>
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="column.key === 'policy'">
+            <a-space size="small" wrap>
+              <a-tag v-if="record.mode === 'organize'" class="mini">
+                {{ record.organize_action === 1 ? '移动' : '复制' }}
+              </a-tag>
+              <a-tag v-if="record.mode === 'organize'" class="mini">
+                {{ record.scrape_enabled ? '整理后刮削' : '不刮削' }}
+              </a-tag>
+              <a-tag class="mini">
+                {{ record.scrape_policy === 1 ? '覆盖' : '仅补缺' }}
+              </a-tag>
+            </a-space>
+          </template>
+
+          <template v-else-if="column.key === 'schedule'">
+            <div>
+              <code>{{ record.cron }}</code>
+              <span class="muted" style="margin-left: 6px">{{ describeCron(record.cron) }}</span>
+            </div>
+            <div v-if="record.enabled && record.next_run_at" class="muted mini">
+              下次：{{ record.next_run_at }}
+            </div>
+          </template>
+
+          <template v-else-if="column.key === 'last_run'">
+            <template v-if="record.last_run_at">
+              <a-tag :color="statusColor(record.last_status)" class="mini">
+                {{ statusLabel(record.last_status) }}
+              </a-tag>
+              <span class="mini">{{ record.last_summary || '—' }}</span>
+              <div class="muted mini">{{ record.last_run_at }}</div>
+            </template>
+            <span v-else class="muted">从未运行</span>
+          </template>
+
+          <template v-else-if="column.key === 'enabled'">
+            <a-switch
+              size="small"
+              :checked="record.enabled"
+              :loading="togglingId === record.id"
+              @change="(checked: boolean) => handleToggleTask(record, checked)"
+            />
+          </template>
+
+          <template v-else-if="column.key === 'action'">
+            <a-space size="small">
+              <a-button
+                size="small"
+                type="link"
+                :loading="runningTaskId === record.id || record.running"
+                @click="handleRunTask(record)"
+              >
+                立即执行
+              </a-button>
+              <a-button size="small" type="link" @click="openEditTask(record)">编辑</a-button>
+              <a-popconfirm
+                title="删除这条整理/刮削定时任务？"
+                ok-text="删除"
+                cancel-text="取消"
+                @confirm="handleDeleteTask(record.id)"
+              >
+                <a-button size="small" danger type="link">删除</a-button>
+              </a-popconfirm>
+            </a-space>
           </template>
         </template>
       </a-table>
-      <div v-else class="muted" style="margin-top: 12px">
-        还没有别名。自动识别选错剧时，在上面手动刮削并勾选「记住此修正」即可。
+
+      <div v-else class="muted">
+        还没有整理/刮削定时任务。点击右上角「新建任务」配置源目录、媒体库目录与定时计划。
       </div>
     </a-card>
 
+    <!-- 最近刮削记录 -->
     <a-card size="small" title="最近刮削记录">
       <DataTable
         :columns="recordColumns"
@@ -261,7 +144,7 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'action'">
-            <a-button size="small" type="link" @click="openFix(record)">修正</a-button>
+            <a-button size="small" type="link" @click="openFix(record)">重刮</a-button>
           </template>
         </template>
       </DataTable>
@@ -270,20 +153,108 @@
       </template>
     </a-card>
 
+    <!-- 新建 / 编辑整理与刮削定时任务弹窗 -->
+    <a-modal
+      v-model:open="taskModalOpen"
+      :title="editingTaskId === null ? '新建整理/刮削定时任务' : '编辑整理/刮削定时任务'"
+      ok-text="保存"
+      cancel-text="取消"
+      width="680px"
+      :confirm-loading="savingTask"
+      @ok="submitTask"
+    >
+      <a-form layout="vertical">
+        <a-row :gutter="[12, 0]">
+          <a-col :xs="24" :md="14">
+            <a-form-item label="任务名称" required>
+              <a-input v-model:value="taskForm.name" placeholder="如：电影入库 / 剧集每日补刮" />
+            </a-form-item>
+          </a-col>
+          <a-col :xs="24" :md="10">
+            <a-form-item label="任务模式" required>
+              <a-radio-group v-model:value="taskForm.mode" button-style="solid">
+                <a-radio-button value="organize">整理 + 刮削</a-radio-button>
+                <a-radio-button value="scrape">仅刮削</a-radio-button>
+              </a-radio-group>
+            </a-form-item>
+          </a-col>
+        </a-row>
+
+        <a-form-item
+          v-if="taskForm.mode === 'organize'"
+          label="整理源目录（容器内绝对路径，多个用逗号分隔）"
+          required
+        >
+          <a-input v-model:value="taskForm.source_dir" placeholder="/downloads/movies" />
+        </a-form-item>
+
+        <a-form-item label="目标本地媒体库目录（容器内绝对路径）" required>
+          <a-input v-model:value="taskForm.target_dir" placeholder="/media/library/movies" />
+        </a-form-item>
+
+        <a-row v-if="taskForm.mode === 'organize'" :gutter="[12, 0]">
+          <a-col :xs="24" :md="8">
+            <a-form-item label="整理动作">
+              <a-radio-group v-model:value="taskForm.organize_action">
+                <a-radio-button :value="0">复制（保留源）</a-radio-button>
+                <a-radio-button :value="1">移动（删源）</a-radio-button>
+              </a-radio-group>
+            </a-form-item>
+          </a-col>
+          <a-col :xs="24" :md="8">
+            <a-form-item label="同名冲突策略">
+              <a-radio-group v-model:value="taskForm.conflict_policy">
+                <a-radio-button :value="0">记失败</a-radio-button>
+                <a-radio-button :value="1">序号消歧</a-radio-button>
+              </a-radio-group>
+            </a-form-item>
+          </a-col>
+          <a-col :xs="24" :md="8">
+            <a-form-item label="整理后立即刮削">
+              <a-switch v-model:checked="taskForm.scrape_enabled" />
+            </a-form-item>
+          </a-col>
+        </a-row>
+
+        <a-alert
+          v-if="taskForm.mode === 'organize' && taskForm.organize_action === 1"
+          type="warning"
+          show-icon
+          class="mb"
+          message="移动会删除源目录文件，做种中的任务会报错——请勿对辅种目录开启移动。"
+        />
+
+        <a-row :gutter="[12, 0]">
+          <a-col :xs="24" :md="12">
+            <a-form-item label="刮削产物已存在时">
+              <a-radio-group v-model:value="taskForm.scrape_policy">
+                <a-radio-button :value="0">仅补缺</a-radio-button>
+                <a-radio-button :value="1">覆盖</a-radio-button>
+              </a-radio-group>
+            </a-form-item>
+          </a-col>
+          <a-col :xs="24" :md="12">
+            <a-form-item label="启用定时调度">
+              <a-switch v-model:checked="taskForm.enabled" />
+            </a-form-item>
+          </a-col>
+        </a-row>
+
+        <a-form-item label="定时计划（Cron）" required>
+          <CronBuilder v-model="taskForm.cron" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
+    <!-- 重刮修正弹窗 -->
     <a-modal
       v-model:open="fixOpen"
-      title="修正识别结果"
+      title="重新刮削"
       ok-text="重刮"
       cancel-text="取消"
       :confirm-loading="fixing"
       @ok="submitFix"
     >
-      <a-alert type="info" show-icon style="margin-bottom: 12px">
-        <template #message>
-          识别错了？填上正确的 TMDB ID 重刮。勾选「记住修正」后，
-          这个标题下次会**直接命中**该条目，不再靠搜索猜。
-        </template>
-      </a-alert>
       <div class="param-label">当前记录</div>
       <p class="muted" style="margin-bottom: 12px">
         {{ fixRecord?.title }} {{ fixRecord?.season ? `S${fixRecord.season}` : ''
@@ -291,16 +262,13 @@
           fixRecord?.tmdb_id ?? '—'
         }}）
       </p>
-      <div class="param-label">正确的 TMDB ID</div>
+      <div class="param-label">指定 TMDB ID（可选）</div>
       <a-input-number
         v-model:value="fixTmdbId"
         style="width: 100%"
         :min="1"
         placeholder="留空 = 按原识别重刮"
       />
-      <a-checkbox v-model:checked="fixRemember" style="margin-top: 12px">
-        记住此修正（写入识别别名）
-      </a-checkbox>
     </a-modal>
   </div>
 </template>
@@ -308,155 +276,194 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { message } from 'ant-design-vue';
-import { QuestionCircleOutlined } from '@ant-design/icons-vue';
+import CronBuilder from '../../components/CronBuilder.vue';
 import DataTable from '../../components/DataTable.vue';
 import PageHeader from '../../components/PageHeader.vue';
 import { mediaApi, errMsg } from '../../api';
+import { describeCron } from '../../utils/cron';
 import type {
-  ScrapeAlias,
   ScrapeConfig,
-  ScrapeConfigInput,
   ScrapeFileResult,
   ScrapeRecord,
+  ScrapeTask,
+  ScrapeTaskCreateInput,
 } from '../../types';
 
+// ---- 检查 TMDB 密钥就绪状态 ----
+
 const config = ref<ScrapeConfig | null>(null);
-const saving = ref(false);
-
-const form = reactive({
-  tmdbApiKey: '',
-  mediaLibraryDir: '',
-  sourceDirs: '',
-  scrapeEnabled: 0,
-  scrapePolicy: 0,
-  organizeEnabled: 0,
-  organizeAction: 0,
-});
-
-// ---- 配置加载与保存 ----
 
 async function loadConfig(): Promise<void> {
   config.value = await mediaApi.get<ScrapeConfig>('/scrape/config');
-  form.mediaLibraryDir = config.value.media_library_dir;
-  form.sourceDirs = config.value.organize_source_dirs;
-  form.scrapeEnabled = config.value.scrape_enabled;
-  form.scrapePolicy = config.value.scrape_policy;
-  form.organizeEnabled = config.value.organize_enabled;
-  form.organizeAction = config.value.organize_action;
 }
 
-async function saveConfig(): Promise<void> {
-  saving.value = true;
-  try {
-    const payload: ScrapeConfigInput = {
-      scrape_enabled: form.scrapeEnabled,
-      scrape_policy: form.scrapePolicy,
-      media_library_dir: form.mediaLibraryDir.trim(),
-      organize_enabled: form.organizeEnabled,
-      organize_action: form.organizeAction,
-      organize_source_dirs: form.sourceDirs.trim(),
-    };
-    // 密钥：留空 = 不修改（与离线下载同一语义）
-    if (form.tmdbApiKey) payload.tmdb_api_key = form.tmdbApiKey.trim();
-    config.value = await mediaApi.put<ScrapeConfig>('/scrape/config', payload);
-    form.tmdbApiKey = '';
-    message.success('已保存，下一轮作业生效');
-  } catch (e) {
-    message.error(errMsg(e, '保存失败'));
-  } finally {
-    saving.value = false;
-  }
-}
+// ---- 多任务定时调度 ----
 
-// ---- 手动刮削 ----
+const tasks = ref<ScrapeTask[]>([]);
+const loadingTasks = ref(false);
+const togglingId = ref<number | null>(null);
+const runningTaskId = ref<number | null>(null);
 
-const scrapePath = ref('');
-const scrapeTmdbId = ref<number | undefined>(undefined);
-const scrapeRemember = ref(false);
-const scraping = ref(false);
-
-async function scrapeFile(): Promise<void> {
-  scraping.value = true;
-  try {
-    const result = await mediaApi.post<ScrapeFileResult>('/scrape/file', {
-      path: scrapePath.value.trim(),
-      ...(scrapeTmdbId.value ? { tmdb_id: scrapeTmdbId.value } : {}),
-      ...(scrapeRemember.value ? { remember: true } : {}),
-    });
-    if (result.status === 'ok') message.success(result.detail);
-    else message.warning(result.detail);
-    if (result.remembered) {
-      message.info('已记入识别别名——下次同标题直接命中');
-      await loadAliases();
-    }
-    await loadRecords();
-  } catch (e) {
-    message.error(errMsg(e, '刮削失败'));
-  } finally {
-    scraping.value = false;
-  }
-}
-
-// ---- 识别别名 ----
-
-const aliases = ref<ScrapeAlias[]>([]);
-const savingAlias = ref(false);
-
-const aliasForm = reactive({
-  aliasText: '',
-  tmdbId: undefined as number | undefined,
-  mediaType: '',
-  note: '',
-});
-
-const aliasColumns = [
-  { title: '标题', dataIndex: 'alias_text', key: 'alias_text' },
-  { title: 'TMDB ID', dataIndex: 'tmdb_id', key: 'tmdb_id', width: 110 },
-  { title: '类型', dataIndex: 'mediaTypeLabel', key: 'mediaTypeLabel', width: 90 },
-  { title: '备注', dataIndex: 'note', key: 'note' },
-  { title: '操作', key: 'action', width: 80 },
+const taskColumns = [
+  { title: '任务', key: 'name', width: 200 },
+  { title: '目录', key: 'paths', width: 240 },
+  { title: '策略', key: 'policy', width: 170 },
+  { title: '定时计划', key: 'schedule', width: 200 },
+  { title: '最近执行', key: 'last_run', width: 210 },
+  { title: '启用', key: 'enabled', width: 70 },
+  { title: '操作', key: 'action', width: 180 },
 ];
 
-async function loadAliases(): Promise<void> {
-  try {
-    const rows = await mediaApi.get<ScrapeAlias[]>('/scrape/aliases');
-    aliases.value = rows.map((item) => ({
-      ...item,
-      mediaTypeLabel:
-        item.media_type === 'movie' ? '电影' : item.media_type === 'tv' ? '剧集' : '不限',
-    }));
-  } catch (e) {
-    message.error(errMsg(e, '加载别名失败'));
-  }
+function statusColor(status: string | null): string {
+  if (status === 'ok') return 'green';
+  if (status === 'warn') return 'orange';
+  if (status === 'fail') return 'red';
+  return 'default';
 }
 
-async function saveAlias(): Promise<void> {
-  savingAlias.value = true;
+function statusLabel(status: string | null): string {
+  if (status === 'ok') return '成功';
+  if (status === 'warn') return '部分失败';
+  if (status === 'fail') return '失败';
+  if (status === 'skip') return '跳过';
+  return '未知';
+}
+
+async function loadTasks(): Promise<void> {
+  loadingTasks.value = true;
   try {
-    await mediaApi.post<ScrapeAlias>('/scrape/aliases', {
-      alias_text: aliasForm.aliasText.trim(),
-      tmdb_id: aliasForm.tmdbId,
-      ...(aliasForm.mediaType ? { media_type: aliasForm.mediaType } : {}),
-      ...(aliasForm.note.trim() ? { note: aliasForm.note.trim() } : {}),
-    });
-    message.success('别名已保存');
-    aliasForm.aliasText = '';
-    aliasForm.tmdbId = undefined;
-    aliasForm.mediaType = '';
-    aliasForm.note = '';
-    await loadAliases();
+    tasks.value = await mediaApi.get<ScrapeTask[]>('/scrape/tasks');
   } catch (e) {
-    message.error(errMsg(e, '保存别名失败'));
+    message.error(errMsg(e, '加载定时任务失败'));
   } finally {
-    savingAlias.value = false;
+    loadingTasks.value = false;
   }
 }
 
-async function removeAlias(id: number): Promise<void> {
+const taskModalOpen = ref(false);
+const editingTaskId = ref<number | null>(null);
+const savingTask = ref(false);
+
+const taskForm = reactive<ScrapeTaskCreateInput>({
+  name: '',
+  mode: 'organize',
+  source_dir: '',
+  target_dir: '',
+  organize_action: 0,
+  conflict_policy: 0,
+  scrape_enabled: true,
+  scrape_policy: 0,
+  cron: '23 * * * *',
+  enabled: true,
+});
+
+function openCreateTask(): void {
+  editingTaskId.value = null;
+  taskForm.name = '';
+  taskForm.mode = 'organize';
+  taskForm.source_dir = '';
+  taskForm.target_dir = '';
+  taskForm.organize_action = 0;
+  taskForm.conflict_policy = 0;
+  taskForm.scrape_enabled = true;
+  taskForm.scrape_policy = 0;
+  taskForm.cron = '23 * * * *';
+  taskForm.enabled = true;
+  taskModalOpen.value = true;
+}
+
+function openEditTask(record: ScrapeTask): void {
+  editingTaskId.value = record.id;
+  taskForm.name = record.name;
+  taskForm.mode = record.mode;
+  taskForm.source_dir = record.source_dir;
+  taskForm.target_dir = record.target_dir;
+  taskForm.organize_action = record.organize_action;
+  taskForm.conflict_policy = record.conflict_policy;
+  taskForm.scrape_enabled = record.scrape_enabled;
+  taskForm.scrape_policy = record.scrape_policy;
+  taskForm.cron = record.cron;
+  taskForm.enabled = record.enabled;
+  taskModalOpen.value = true;
+}
+
+async function submitTask(): Promise<void> {
+  if (!taskForm.name.trim()) {
+    message.warning('请填写任务名称');
+    return;
+  }
+  if (taskForm.mode === 'organize' && !taskForm.source_dir.trim()) {
+    message.warning('整理模式必须填写源目录');
+    return;
+  }
+  if (!taskForm.target_dir.trim()) {
+    message.warning('请填写目标本地媒体库目录');
+    return;
+  }
+  savingTask.value = true;
   try {
-    await mediaApi.del(`/scrape/aliases/${String(id)}`);
-    message.success('已删除');
-    await loadAliases();
+    const payload: ScrapeTaskCreateInput = {
+      name: taskForm.name.trim(),
+      mode: taskForm.mode,
+      source_dir: taskForm.mode === 'organize' ? taskForm.source_dir.trim() : '',
+      target_dir: taskForm.target_dir.trim(),
+      organize_action: taskForm.organize_action,
+      conflict_policy: taskForm.conflict_policy,
+      scrape_enabled: taskForm.scrape_enabled,
+      scrape_policy: taskForm.scrape_policy,
+      cron: taskForm.cron.trim(),
+      enabled: taskForm.enabled,
+    };
+    if (editingTaskId.value === null) {
+      await mediaApi.post<ScrapeTask>('/scrape/tasks', payload);
+      message.success('任务已创建并加入定时调度');
+    } else {
+      await mediaApi.put<ScrapeTask>(`/scrape/tasks/${String(editingTaskId.value)}`, payload);
+      message.success('任务已更新');
+    }
+    taskModalOpen.value = false;
+    await loadTasks();
+  } catch (e) {
+    message.error(errMsg(e, '保存任务失败'));
+  } finally {
+    savingTask.value = false;
+  }
+}
+
+async function handleToggleTask(record: ScrapeTask, checked: boolean): Promise<void> {
+  togglingId.value = record.id;
+  try {
+    const updated = await mediaApi.post<ScrapeTask>(`/scrape/tasks/${String(record.id)}/toggle`, {
+      enabled: checked,
+    });
+    tasks.value = tasks.value.map((t) => (t.id === updated.id ? updated : t));
+    message.success(checked ? '任务已启用' : '任务已停用');
+  } catch (e) {
+    message.error(errMsg(e, '切换状态失败'));
+  } finally {
+    togglingId.value = null;
+  }
+}
+
+async function handleRunTask(record: ScrapeTask): Promise<void> {
+  runningTaskId.value = record.id;
+  try {
+    const updated = await mediaApi.post<ScrapeTask>(`/scrape/tasks/${String(record.id)}/run`);
+    tasks.value = tasks.value.map((t) => (t.id === updated.id ? updated : t));
+    message.success(updated.last_summary || '执行完成');
+    await loadRecords();
+  } catch (e) {
+    message.error(errMsg(e, '执行失败'));
+  } finally {
+    runningTaskId.value = null;
+  }
+}
+
+async function handleDeleteTask(taskId: number): Promise<void> {
+  try {
+    await mediaApi.del(`/scrape/tasks/${String(taskId)}`);
+    message.success('任务已删除');
+    await loadTasks();
   } catch (e) {
     message.error(errMsg(e, '删除失败'));
   }
@@ -464,51 +471,39 @@ async function removeAlias(id: number): Promise<void> {
 
 // ---- 刮削记录 ----
 
-// 列配置直接字面量（列结构是视图内部细节，非 API 契约）
-const recordColumns = [
-  { title: '标题', dataIndex: 'title', key: 'title' },
-  { title: '类型', dataIndex: 'kindLabel', key: 'kindLabel', width: 90 },
-  { title: '状态', dataIndex: 'statusLabel', key: 'statusLabel', width: 90 },
-  { title: '错误', dataIndex: 'error', key: 'error', width: 240 },
-  { title: '时间', dataIndex: 'scraped_at', key: 'scraped_at', width: 170 },
-  { title: '操作', key: 'action', width: 80 },
-];
-
 const records = ref<ScrapeRecord[]>([]);
 const recordTotal = ref(0);
 const page = ref(1);
 const loadingRecords = ref(false);
 
-function kindLabel(row: Record<string, unknown>): string {
-  const kind = typeof row.kind === 'string' ? row.kind : '';
-  const season = row.season as number | null;
-  const episode = row.episode as number | null;
-  if (kind === 'movie') return '电影';
-  if (kind === 'tvshow') return '整剧';
-  if (kind === 'season') return `季 ${String(season ?? '')}`;
-  if (kind === 'episode') return `S${String(season ?? 0)}E${String(episode ?? 0)}`;
-  return kind;
-}
-
-function statusLabel(row: Record<string, unknown>): string {
-  const status = typeof row.status === 'string' ? row.status : '';
-  if (status === 'scraped') return '已刮';
-  if (status === 'failed') return '失败';
-  return '跳过';
-}
+const recordColumns = [
+  { title: '标题', dataIndex: 'title', key: 'title' },
+  {
+    title: '集',
+    key: 'ep',
+    width: 90,
+    customRender: ({ record }: { record: ScrapeRecord }) => {
+      if (record.season !== null && record.episode !== null) {
+        return `S${String(record.season).padStart(2, '0')}E${String(record.episode).padStart(2, '0')}`;
+      }
+      return '—';
+    },
+  },
+  { title: 'TMDB', dataIndex: 'tmdb_id', key: 'tmdb_id', width: 90 },
+  { title: '状态', dataIndex: 'status', key: 'status', width: 90 },
+  { title: '错误', dataIndex: 'error', key: 'error' },
+  { title: '刮削时间', dataIndex: 'scraped_at', key: 'scraped_at', width: 170 },
+  { title: '操作', key: 'action', width: 80 },
+];
 
 async function loadRecords(): Promise<void> {
   loadingRecords.value = true;
   try {
-    const pageData = await mediaApi.get<{ total: number; items: ScrapeRecord[] }>(
-      `/scrape/records?limit=50&offset=${String((page.value - 1) * 50)}`,
+    const res = await mediaApi.get<{ items: ScrapeRecord[]; total: number }>(
+      `/scrape/records?limit=15&offset=${String((page.value - 1) * 15)}`,
     );
-    recordTotal.value = pageData.total;
-    records.value = pageData.items.map((item) => ({
-      ...item,
-      kindLabel: kindLabel(item as unknown as Record<string, unknown>),
-      statusLabel: statusLabel(item as unknown as Record<string, unknown>),
-    }));
+    records.value = res.items;
+    recordTotal.value = res.total;
   } catch (e) {
     message.error(errMsg(e, '加载记录失败'));
   } finally {
@@ -521,18 +516,16 @@ function onChange(current: number): void {
   void loadRecords();
 }
 
-// ---- 一键修正（按记录重刮）----
+// ---- 按记录重刮 ----
 
 const fixOpen = ref(false);
 const fixing = ref(false);
 const fixRecord = ref<ScrapeRecord | null>(null);
 const fixTmdbId = ref<number | undefined>(undefined);
-const fixRemember = ref(false);
 
 function openFix(record: ScrapeRecord): void {
   fixRecord.value = record;
   fixTmdbId.value = undefined;
-  fixRemember.value = false;
   fixOpen.value = true;
 }
 
@@ -543,11 +536,9 @@ async function submitFix(): Promise<void> {
     const result = await mediaApi.post<ScrapeFileResult>('/scrape/records/rescrape', {
       scope_key: fixRecord.value.scope_key,
       ...(fixTmdbId.value ? { tmdb_id: fixTmdbId.value } : {}),
-      ...(fixRemember.value ? { remember: true } : {}),
     });
     if (result.status === 'ok') message.success(result.detail);
     else message.warning(result.detail);
-    if (result.remembered) message.info('已记入识别别名');
     fixOpen.value = false;
     await loadRecords();
   } catch (e) {
@@ -559,8 +550,8 @@ async function submitFix(): Promise<void> {
 
 onMounted(() => {
   void loadConfig();
+  void loadTasks();
   void loadRecords();
-  void loadAliases();
 });
 </script>
 
@@ -577,18 +568,26 @@ onMounted(() => {
 .mb {
   margin-bottom: 12px;
 }
-.param {
-  width: 100%;
-}
 .param-label {
   margin-bottom: 4px;
   color: var(--ant-color-text-secondary, #666);
 }
-.param-help {
-  margin-left: 4px;
-  color: #999;
-}
 .muted {
   color: #999;
+}
+.task-name-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.path-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.path-line {
+  font-size: 12px;
+  word-break: break-all;
 }
 </style>

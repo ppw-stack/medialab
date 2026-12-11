@@ -220,6 +220,7 @@ class DbBootstrap:
 
         engine = get_engine()
         await self._rebuild_organize_history()
+        staged = await self._stage_organize_history_key_widening()
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             # 轻量迁移：create_all 不给已有表加列，补 ALTER（幂等）
@@ -230,6 +231,8 @@ class DbBootstrap:
                 # 冒出去，engine.begin() 回滚整个 DDL 事务并阻断启动。
                 await conn.execute(text(stmt))
         logger.info("数据表已就绪")
+        if staged:
+            await self._finish_organize_history_key_widening()
         await backfill_discount_pct()
         await backfill_site_user_data_daily()
         await backfill_upload_concurrency()
@@ -267,6 +270,178 @@ class DbBootstrap:
             logger.info(
                 "已重建旧结构的 organize_history（判重模型改为 source_path）"
             )
+
+    #: 重建 ``organize_history`` 时旧表暂存名（崩溃后下次启动可续跑）。
+    _ORGANIZE_HISTORY_STAGE = "organize_history_old_dedupe"
+
+    async def _stage_organize_history_key_widening(self) -> bool:
+        """把判重键从 ``source_path`` 扩为 ``(source_path, target_path)``。
+
+        多任务模式下同一个源目录可以整理到多个目标库，旧库的单列唯一约束
+        会让第二个目标库的历史写不进去（或覆盖前一条），导致每轮重复整理。
+        SQLite 无法 ALTER 掉 UNIQUE，只能重建表：
+
+        1. 这里把旧表改名为暂存名（数据先留着）；
+        2. ``create_all`` 按新模型建空表；
+        3. :meth:`_finish_organize_history_key_widening` 搬数据后删暂存表。
+
+        返回 ``True`` 表示有待搬运的暂存表。全程幂等：暂存表已存在
+        （上次启动中途崩溃）时直接进入搬运阶段。
+
+        ⚠️ RENAME 与 DROP INDEX **必须在同一个事务里**：中途崩溃若留下
+        「暂存表已存在 + 显式索引还在」的中间态，续跑路径会直接返回
+        ``True``，不再有机会删索引，``create_all`` 会一直撞同名索引。
+        """
+        engine = get_engine()
+        async with engine.begin() as conn:
+            staged = (
+                await conn.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name = :name"
+                    ),
+                    {"name": self._ORGANIZE_HISTORY_STAGE},
+                )
+            ).first()
+            if staged is not None:
+                return True
+
+            rows = (
+                await conn.execute(text("PRAGMA table_info(organize_history)"))
+            ).all()
+            if not rows:
+                return False  # 表不存在 → create_all 直接建新结构
+
+            indexes = (
+                await conn.execute(text("PRAGMA index_list(organize_history)"))
+            ).all()
+            for index in indexes:
+                # index_list 列：seq, name, unique, origin, partial
+                if not index[2]:
+                    continue
+                columns = [
+                    col[2]
+                    for col in (
+                        await conn.execute(
+                            text(f'PRAGMA index_info("{index[1]}")')
+                        )
+                    ).all()
+                ]
+                if columns == ["source_path"]:
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE organize_history RENAME TO "
+                            f"{self._ORGANIZE_HISTORY_STAGE}"
+                        )
+                    )
+                    # SQLite 的索引名是库级唯一，RENAME 不重命名**显式**索引
+                    # （``idx_organize_history_status`` 仍挂在暂存表上），随后
+                    # ``create_all`` 为新表建同名索引会报 already exists，
+                    # DDL 事务回滚且重命名已提交 → 每次启动都失败（崩溃循环）。
+                    # 先删显式索引；``origin != 'c'`` 的隐式索引（UNIQUE 约束）
+                    # 不能 DROP，且 RENAME 时名字已跟着表走，不会冲突。
+                    dropped: list[str] = []
+                    for idx in (
+                        await conn.execute(
+                            text(
+                                "PRAGMA index_list("
+                                f'"{self._ORGANIZE_HISTORY_STAGE}")'
+                            )
+                        )
+                    ).all():
+                        if idx[3] == "c":
+                            await conn.execute(
+                                text(f'DROP INDEX IF EXISTS "{idx[1]}"')
+                            )
+                            dropped.append(str(idx[1]))
+                    logger.info(
+                        "organize_history 判重键待扩展为 (source_path, target_path)，"
+                        "已暂存旧表；已删除显式索引：%s",
+                        dropped or "无",
+                    )
+                    return True
+            # 没有任何单列唯一索引：要么已是新结构，要么被人手工改过。
+            # 记一条 info，免得「看起来没迁移」时无从排查。
+            logger.info(
+                "organize_history 判重键已是新结构（无需迁移）：indexes=%s",
+                [index[1] for index in indexes],
+            )
+        return False
+
+    async def _finish_organize_history_key_widening(self) -> None:
+        """把暂存表的数据搬回新表后删除暂存表（幂等，``INSERT OR IGNORE``）。"""
+        from app.core.timeutils import bj_now
+
+        engine = get_engine()
+        stage = self._ORGANIZE_HISTORY_STAGE
+        async with engine.begin() as conn:
+            new_cols = {
+                row[1]
+                for row in (
+                    await conn.execute(text("PRAGMA table_info(organize_history)"))
+                ).all()
+            }
+            old_rows = (
+                await conn.execute(text(f"PRAGMA table_info({stage})"))
+            ).all()
+            common = [str(row[1]) for row in old_rows if row[1] in new_cols]
+            if common:
+                # ``created_at`` / ``updated_at`` 在模型里是非空列，老库行
+                # 可能为 NULL（ORM 默认值只在插入时补）——不兜底会被
+                # ``INSERT OR IGNORE`` 静默丢弃。兜底值用 Python 侧
+                # ``bj_now()`` 绑定：``datetime('now')`` 是 UTC，写回会
+                # 让同一张表混进两种时区，按时间对账偏 8 小时。
+                fallback = "COALESCE(\"{col}\", {alt}, :now)"
+                select_exprs = ", ".join(
+                    fallback.format(col=col, alt="organized_at")
+                    if col in ("created_at", "updated_at")
+                    else f'"{col}"'
+                    for col in common
+                )
+                cols = ", ".join(f'"{col}"' for col in common)
+                await conn.execute(
+                    text(
+                        f"INSERT OR IGNORE INTO organize_history ({cols}) "
+                        f"SELECT {select_exprs} FROM {stage}"
+                    ),
+                    {"now": bj_now()},
+                )
+            else:
+                # 正常编排下不会走到（``create_all`` 成功后新表列必然覆盖老表）。
+                # 真走到了说明 schema 被人手工改过——**绝不能 DROP**：那等于
+                # 数据全丢且只留一行 info。保留暂存表，下次启动还能续跑。
+                logger.error(
+                    "organize_history 暂存表与新表无共同列，跳过搬运并保留暂存表："
+                    "stage=%s new_cols=%s",
+                    stage,
+                    sorted(new_cols),
+                )
+                return
+            # ``INSERT OR IGNORE`` 会静默丢弃任何冲突行。新表刚由 create_all
+            # 建空，正常应「搬多少行就是多少行」；不一致说明有行被吞，暂存表
+            # 是唯一数据副本——保留它并告警，别把历史删了。
+            staged_count = (
+                await conn.execute(text(f"SELECT COUNT(*) FROM {stage}"))
+            ).scalar_one()
+            copied_count = (
+                await conn.execute(text("SELECT COUNT(*) FROM organize_history"))
+            ).scalar_one()
+            if staged_count != copied_count:
+                # 可能是老表里自带重复判重键（INSERT OR IGNORE 去重，属正常），
+                # 也可能是写入冲突——两种都要求人工核对，故保留暂存表。
+                # 搬完即 DROP（同一事务提交），正常不会出现「搬一半崩」的残留，
+                # 因此这条 warning 一旦出现就是需要介入的信号，不是自愈路径。
+                logger.warning(
+                    "organize_history 判重键扩展未完成：暂存表 %s 有 %d 行，"
+                    "新表 organize_history 仅 %d 行；可能是重复判重键被去重，"
+                    "也可能是写入冲突，请人工核对后手工 DROP 暂存表",
+                    stage,
+                    staged_count,
+                    copied_count,
+                )
+                return
+            await conn.execute(text(f"DROP TABLE {stage}"))
+            logger.info("organize_history 判重键已扩展为 (source_path, target_path)")
 
     async def _run_media_migrations(self) -> None:
         """媒体库域的幂等迁移（来自 strmmanger）。

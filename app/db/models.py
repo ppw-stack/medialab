@@ -67,13 +67,13 @@ __all__ = [
     "LinkCacheEntry",
     "MediaFile",
     "MediaScrape",
-    "MigrationPausedJob",
     "OrganizeHistory",
     "ProbeResult",
     "SchedulerJobSetting",
     "SchedulerJobSettingBackup",
     "ScrapeAlias",
     "ScrapeCache",
+    "ScrapeTask",
     "SecondaryStaging",
     "Setting",
     "Site",
@@ -1224,14 +1224,17 @@ class ScrapeAlias(Base):
 
 
 class OrganizeHistory(Base):
-    """整理历史（每个源文件一条，用于判重与审计）。
+    """整理历史（每个「源文件 → 目标库」一条，用于判重与审计）。
 
     **输入是「源目录」不是「下载器任务」**——整理与下载器解耦：文件从哪来
     无所谓（BT 下载、手动拷贝、其它工具），把视频放进源目录就会被扫到。
 
-    **判重键是 ``source_path``**：同一个源文件只整理一次。重跑作业时靠这个
-    键跳过——比「目标文件是否存在」可靠（目标可能被用户手动删掉，但历史
-    仍在，此时应当**重新整理**而不是静默跳过）。
+    **判重键是 ``(source_path, target_path)``**：同一个源文件整理到同一个
+    目标位置只做一次。多任务模式下同一个源目录可以整理到多个目标库
+    （如 ``/downloads`` → ``/lib/movies`` 与 ``/downloads`` → ``/lib/tv``），
+    只按 ``source_path`` 唯一会让第二个目标库的历史写不进去／覆盖前一条。
+    重跑作业时靠这个键跳过——比「目标文件是否存在」可靠（目标可能被
+    用户手动删掉，但历史仍在，此时应当**重新整理**而不是静默跳过）。
 
     ``status`` 为 ``failed`` 时 :attr:`error` 记录原因，**失败必须点名**。
     """
@@ -1269,36 +1272,52 @@ class OrganizeHistory(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("source_path", name="uq_organize_history_source"),
+        UniqueConstraint(
+            "source_path",
+            "target_path",
+            name="uq_organize_history_source_target",
+        ),
         Index("idx_organize_history_status", "status"),
     )
 
 
-class MigrationPausedJob(Base):
-    """因云添加额度耗尽而**暂停**的迁移任务（跨重启续传的依据）。
+class ScrapeTask(Base):
+    """整理与刮削定时任务配置（多任务模式）。
 
-    迁移任务的进度本身是内存态（设计见
-    :mod:`app.services.migration_jobs` 的模块 docstring）——断点由光鸭目标
-    目录天然幂等。但「额度耗尽 → 次日自动续传」**不能**只靠内存表：
-
-    - 容器重启 / 崩溃会清空进程内任务表 → 续传候选为空，静默失效；
-    - 内存表超过 ``MAX_JOBS`` 会淘汰最旧任务 → 暂停任务被误当「已完成」。
-
-    本表只存**暂停且未续传**的任务参数（``params_json``）。续传成功后由
-    :func:`app.services.migration_jobs.resume_paused_job` 先回填
-    ``resumed_by``（记录续传后的新任务 ID），再**删除**对应行——已续传
-    的行不会长期保留，``resumed_by`` 只是「落库完成 → 删行」之间的
-    去重标记（崩溃落在这一步时，重启回灌仍能拒绝重复续传）。
+    每条任务独立配置：
+    - ``mode``：``organize``（整理 + 可选刮削）或 ``scrape``（仅刮削）
+    - ``source_dir`` / ``target_dir``：源目录与目标媒体库目录
+    - ``cron`` / ``enabled``：独立定时计划与启停开关，实时同步到调度中心
+    - ``last_run_at`` / ``last_status`` / ``last_summary``：最近一次执行摘要
     """
 
-    __tablename__ = "migration_paused_jobs"
+    __tablename__ = "scrape_tasks"
 
-    #: 任务 ID（与内存态 ``MigrationJob.id`` 一致）
-    id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    #: :meth:`app.services.migration_jobs.MigrationParams.to_dict` 的 JSON
-    params_json: Mapped[str] = mapped_column(Text, nullable=False)
-    #: 暂停时刻（北京时间字符串，跨自然日判定用）
-    paused_at: Mapped[str] = mapped_column(String(32), default=_bj_now, index=True)
-    #: 续传后的新任务 ID（NULL = 尚未续传；非空行会在删行前被清理）
-    resumed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    #: 任务模式：``organize``（整理+刮削）/ ``scrape``（仅刮削）
+    mode: Mapped[str] = mapped_column(String(24), default="organize")
+    #: 源目录（``organize`` 模式必填；``scrape`` 模式留空）
+    source_dir: Mapped[str] = mapped_column(String(1024), default="")
+    #: 目标本地媒体库目录（两种模式均必填）
+    target_dir: Mapped[str] = mapped_column(String(1024), nullable=False)
+    #: 整理动作：0 = 复制（源保留），1 = 移动（删源文件）
+    organize_action: Mapped[int] = mapped_column(Integer, default=0)
+    #: 同名冲突策略：0 = 记失败，1 = 加序号消歧
+    conflict_policy: Mapped[int] = mapped_column(Integer, default=0)
+    #: 整理后是否立即触发刮削（``organize`` 模式生效）
+    scrape_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: 刮削产物已存在策略：0 = 仅补缺，1 = 覆盖
+    scrape_policy: Mapped[int] = mapped_column(Integer, default=0)
+    #: 标准 5 字段 cron 表达式
+    cron: Mapped[str] = mapped_column(String(64), default="23 * * * *")
+    #: 是否启用定时调度
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: 最近一次执行时刻（北京时间字符串；NULL = 从未运行）
+    last_run_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: 最近一次执行状态（ok / warn / fail / skip / NULL）
+    last_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: 最近一次执行摘要
+    last_summary: Mapped[str] = mapped_column(String(512), default="")
     created_at: Mapped[str] = mapped_column(String(32), default=_bj_now)
+    updated_at: Mapped[str] = mapped_column(String(32), default=_bj_now, onupdate=_bj_now)

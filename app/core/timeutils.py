@@ -27,7 +27,12 @@ _TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 def bj_now() -> str:
-    """当前北京时间字符串（``yyyy-MM-dd HH:mm:ss``）。"""
+    """当前北京时间字符串（``yyyy-MM-dd HH:mm:ss``）。
+
+    任何 SQL 直写时间列（迁移、``INSERT ... SELECT``、``ON CONFLICT``）
+    都必须用本函数生成的值作**绑定参数**，禁止用 SQLite 的
+    ``datetime('now')``——它返回 UTC，会让同一张表混入两种时区。
+    """
     return datetime.now(BJ_TZ).strftime(_TIME_FORMAT)
 
 

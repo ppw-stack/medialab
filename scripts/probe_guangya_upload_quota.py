@@ -56,7 +56,7 @@ from app.core.logging import get_logger
 from app.db.models import Driver
 from app.db.session import init_db, session_scope
 from app.services.driver_factory import build_driver
-from app.services.migration import persist_guangya_credential
+from app.services.driver_service import persist_guangya_credential
 from sqlalchemy import select
 
 logger = get_logger(__name__)

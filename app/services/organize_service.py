@@ -122,13 +122,27 @@ def _source_dirs() -> list[Path]:
 # ------------------------------------------------------------------ 历史
 
 
-async def _organized_source_paths() -> set[str]:
-    """已整理过的源文件路径（status != failed——失败的允许重试）。"""
+async def _organized_source_paths(root: Path) -> set[str]:
+    """指定媒体库根下已整理过的源文件路径（status != failed——失败的允许重试）。
+
+    判重必须带上目标库：同一源目录可以同时整理到多个目标库（例如
+    ``/downloads`` → ``/lib/movies`` 与 ``/downloads`` → ``/lib/tv``），
+    只按源路径去重会让后跑的任务把文件当成「已整理」静默跳过，
+    另一个目标库永远收不到文件。
+
+    前缀匹配用 ``autoescape``：路径里出现 ``_`` / ``%`` 时，默认的 LIKE
+    会把它们当通配符，``/mnt/media_library`` 这类根会命中别的目录。
+    """
+    prefix = str(root).rstrip("/") + "/"
     async with session_scope() as session:
         rows = (
             await session.execute(
                 select(OrganizeHistory.source_path).where(
                     OrganizeHistory.status != OrganizeStatus.FAILED,
+                    OrganizeHistory.target_path.is_not(None),
+                    OrganizeHistory.target_path.startswith(
+                        prefix, autoescape=True
+                    ),
                 )
             )
         ).scalars()
@@ -149,20 +163,53 @@ async def _record_history(
     episode: int | None,
     error: str | None,
 ) -> None:
-    """写整理历史（按 source_path upsert）。
+    """写整理历史（按 ``(source_path, target_path)`` upsert）。
 
     失败也要记录——它是「下轮重试」的依据，也是审计日志。
+
+    判重键必须带目标路径：多任务模式下同一个源文件可以整理到不同目标库，
+    只按 ``source_path`` 覆盖写会让先前的目标库丢掉历史，下一轮被当成
+    「未整理」而重复拷贝。失败记录（``target_path is None``）按空目标
+    合并——三个调用点目前都传 ``target_path``，这条分支是防御性的，
+    只为保证「同一次失败不会每轮新增一行」。
+    SQLite 视 NULL 互不相等，唯一约束挡不住并发的 ``(source_path, NULL)``
+    重复写；所以读取用 ``scalars().all()`` 取首条并清掉多余行——用
+    ``scalar_one_or_none()`` 命中多行会抛 ``MultipleResultsFound``，
+    让整个整理作业失败，而不只是重试这个文件。加 ``order_by(id)`` 让
+    「保留哪一条」可预期（否则返回顺序没有契约，审计日志会随机）；删除
+    多余行前先打 warning（资源 + 操作 + 两个 id），这是线上唯一能暴露该
+    并发异常的信号，静默删除会让冲突无从统计、被删记录无从追溯。
     """
     from app.core.timeutils import bj_now
 
     async with session_scope() as session:
-        row = (
+        cond = [OrganizeHistory.source_path == source_path]
+        if target_path is None:
+            cond.append(OrganizeHistory.target_path.is_(None))
+        else:
+            cond.append(OrganizeHistory.target_path == target_path)
+        rows = (
             await session.execute(
-                select(OrganizeHistory).where(
-                    OrganizeHistory.source_path == source_path,
-                )
+                select(OrganizeHistory)
+                .where(*cond)
+                .order_by(OrganizeHistory.id)
             )
-        ).scalar_one_or_none()
+        ).scalars().all()
+        row = rows[0] if rows else None
+        for duplicate in rows[1:]:
+            # 走到这里说明真出现了并发重复写：唯一约束没拦住（NULL 互不相等），
+            # 这是线上唯一能暴露该异常的信号，先留审计日志（资源 + 操作）再删，
+            # 否则运维既看不到冲突频次，也追溯不到被删掉的是哪一行。
+            logger.warning(
+                "organize_history 发现重复历史行，保留首条并删除多余行",
+                extra={
+                    "source_path": source_path,
+                    "target_path": target_path,
+                    "kept_id": row.id if row is not None else None,
+                    "duplicate_id": duplicate.id,
+                },
+            )
+            await session.delete(duplicate)
         values = {
             "target_path": target_path,
             "action": action,
@@ -424,6 +471,9 @@ async def _organize_video(
     root: Path,
     action: str,
     service: ScrapeService,
+    conflict_policy: str | None = None,
+    scrape_enabled: bool = True,
+    scrape_policy: str | None = None,
 ) -> tuple[str, str]:
     """整理单个视频文件。
 
@@ -452,8 +502,11 @@ async def _organize_video(
     if plan is None:
         return "fail", "无法制定整理计划"
 
+    effective_conflict = (
+        conflict_policy if conflict_policy is not None else _conflict_policy()
+    )
     result = await asyncio.to_thread(
-        _execute_plan_sync, plan, action, _conflict_policy()
+        _execute_plan_sync, plan, action, effective_conflict
     )
 
     identity = _Identity(
@@ -514,10 +567,13 @@ async def _organize_video(
 
     # 刮削钩子：整理成功的文件立即刮（不等下一轮作业）
     scrape_fail = 0
-    if plan.target.exists():
+    if scrape_enabled and plan.target.exists():
+        effective_scrape_policy = (
+            scrape_policy if scrape_policy is not None else ScrapeService.policy()
+        )
         try:
             status, _, _ = await service.scrape_video(
-                plan.target, policy=ScrapeService.policy()
+                plan.target, policy=effective_scrape_policy
             )
             if status == "fail":
                 scrape_fail = 1
@@ -535,8 +591,17 @@ async def _organize_video(
 # ------------------------------------------------------------------ 作业入口
 
 
-async def run_organize() -> dict[str, Any]:
-    """整理作业入口。
+async def run_organize(
+    *,
+    source_dirs: list[Path] | None = None,
+    library_root: Path | None = None,
+    action: str | None = None,
+    conflict_policy: str | None = None,
+    scrape_enabled: bool = True,
+    scrape_policy: str | None = None,
+    ignore_global_switch: bool = False,
+) -> dict[str, Any]:
+    """整理作业入口（支持全局作业与多任务覆盖参数）。
 
     :return: ``{"summary": str, "steps": [JobStep]}``
     """
@@ -544,26 +609,26 @@ async def run_organize() -> dict[str, Any]:
 
     steps: list[JobStep] = []
 
-    if not _runtime_flag("organize_enabled"):
+    if not ignore_global_switch and not _runtime_flag("organize_enabled"):
         return {
             "summary": "整理未启用（运行参数「启用整理」为关闭）",
             "steps": [JobStep("整理", "skip", None, "未启用")],
         }
-    root = _library_root()
+    root = library_root if library_root is not None else _library_root()
     if root is None:
         return {
             "summary": "未配置本地媒体库目录，整理不可用",
             "steps": [JobStep("整理", "skip", None, "未配置本地媒体库目录")],
         }
-    source_dirs = _source_dirs()
-    if not source_dirs:
+    effective_sources = source_dirs if source_dirs is not None else _source_dirs()
+    if not effective_sources:
         return {
             "summary": "未配置整理源目录，整理不可用",
             "steps": [JobStep("整理", "skip", None, "未配置整理源目录")],
         }
 
-    action = _action()
-    done_paths = await _organized_source_paths()
+    effective_action = action if action is not None else _action()
+    done_paths = await _organized_source_paths(root)
     service = ScrapeService()
     items: list[JobStepItem] = []
     ok_count = 0
@@ -571,7 +636,7 @@ async def run_organize() -> dict[str, Any]:
     fail_count = 0
 
     try:
-        for source_dir in source_dirs:
+        for source_dir in effective_sources:
             if not source_dir.is_dir():
                 # 源目录不存在**必须点名**——静默跳过会让「路径填错」
                 # 被伪装成「目录里没有文件」
@@ -594,7 +659,13 @@ async def run_organize() -> dict[str, Any]:
                     continue
                 try:
                     status, detail = await _organize_video(
-                        video, root=root, action=action, service=service
+                        video,
+                        root=root,
+                        action=effective_action,
+                        service=service,
+                        conflict_policy=conflict_policy,
+                        scrape_enabled=scrape_enabled,
+                        scrape_policy=scrape_policy,
                     )
                 except Exception as exc:
                     status, detail = "fail", f"{type(exc).__name__}: {exc}"

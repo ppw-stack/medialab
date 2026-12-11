@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -341,6 +342,145 @@ async def test_organize_failed_source_is_retried(
     # 下一轮：失败文件仍会被重试
     second = await run_organize()
     assert "1 失败" in second["summary"], "失败的源文件必须重试"
+
+
+@respx.mock
+async def test_organize_dedupes_per_target_library(
+    db, runtime_params, dirs: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """判重键是「源文件 + 目标库」：同一源整理到第二个库时**不跳过**。
+
+    多任务模式下两个任务可以共用源目录、目标库不同；只按 source_path
+    唯一会让第二个目标库永远收不到文件。
+    """
+    source, library_a = dirs
+    library_b = tmp_path / "library_b"
+    setup_env(dirs)
+    library_b.mkdir()
+    video = source / "Movie.Name.2025.1080p.mkv"
+    video.write_bytes(b"x" * 100)
+    _mock_movie_search()
+
+    from app.services.organize_service import run_organize
+
+    first = await run_organize(
+        source_dirs=[source], library_root=library_a, action="copy"
+    )
+    assert first["summary"] == "1 整理 / 0 跳过 / 0 失败", first
+
+    second = await run_organize(
+        source_dirs=[source], library_root=library_b, action="copy"
+    )
+    assert second["summary"] == "1 整理 / 0 跳过 / 0 失败", (
+        f"第二个目标库必须收到文件：{second}"
+    )
+
+    third = await run_organize(
+        source_dirs=[source], library_root=library_b, action="copy"
+    )
+    assert third["summary"] == "0 整理 / 1 跳过 / 0 失败", third
+
+
+async def test_organized_source_paths_escapes_like_wildcards(db) -> None:
+    """目标库前缀里的 ``_`` 不能当 LIKE 通配符（否则跨库误判为已整理）。"""
+    from app.db.models import OrganizeHistory
+    from app.services.organize_service import _organized_source_paths
+
+    async with session_scope() as session:
+        session.add(
+            OrganizeHistory(
+                source_path="/src/a.mkv",
+                target_path="/mnt/mediaXlibrary/a.mkv",
+                action="copy",
+                status="success",
+            )
+        )
+
+    assert await _organized_source_paths(Path("/mnt/media_library")) == set()
+    assert await _organized_source_paths(Path("/mnt/mediaXlibrary")) == {"/src/a.mkv"}
+
+
+async def test_record_history_merges_duplicate_null_target_rows(db, caplog) -> None:
+    """并发的 ``(source_path, NULL)`` 重复行不会让 upsert 抛 MultipleResultsFound。
+
+    删除多余行必须先留审计日志：这是线上唯一能暴露并发重复写的信号。
+    """
+    from app.db.models import OrganizeHistory
+    from app.services.organize_service import _record_history
+    from sqlalchemy import select
+
+    async with session_scope() as session:
+        # SQLite 视 NULL 互不相等，唯一约束挡不住这两行；error 不同才能
+        # 验证「保留首条（id 最小）而非随机一条」。
+        session.add(
+            OrganizeHistory(
+                source_path="/src/dup.mkv",
+                target_path=None,
+                action="copy",
+                status="failed",
+                error="旧错误 A",
+            )
+        )
+        session.add(
+            OrganizeHistory(
+                source_path="/src/dup.mkv",
+                target_path=None,
+                action="copy",
+                status="failed",
+                error="旧错误 B",
+            )
+        )
+    async with session_scope() as session:
+        ids = list(
+            (
+                await session.execute(
+                    select(OrganizeHistory.id)
+                    .where(OrganizeHistory.source_path == "/src/dup.mkv")
+                    .order_by(OrganizeHistory.id)
+                )
+            ).scalars()
+        )
+    assert len(ids) == 2
+    first_id, duplicate_id = ids
+
+    await _record_history(
+        source_path="/src/dup.mkv",
+        target_path=None,
+        action="copy",
+        status="failed",
+        media_type=None,
+        tmdb_id=None,
+        title=None,
+        year=None,
+        season=None,
+        episode=None,
+        error="新错误",
+    )
+
+    async with session_scope() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(OrganizeHistory).where(
+                        OrganizeHistory.source_path == "/src/dup.mkv"
+                    )
+                )
+            ).scalars()
+        )
+    assert len(rows) == 1, "重复的失败记录应被合并成一条"
+    assert rows[0].id == first_id, "应保留 id 最小的那条，顺序可预期"
+    assert rows[0].error == "新错误"
+    # 删除前必须留审计日志（结构化上下文，便于统计与追溯）
+    audits = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "organize_history 发现重复历史行" in r.message
+    ]
+    assert len(audits) == 1, "删除重复行必须打一条 warning 审计日志"
+    assert audits[0].source_path == "/src/dup.mkv"
+    assert audits[0].target_path is None
+    assert audits[0].kept_id == first_id
+    assert audits[0].duplicate_id == duplicate_id
 
 
 # ------------------------------------------------------------------ 源目录
