@@ -19,7 +19,10 @@ HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
 @pytest.fixture(autouse=True)
 def _cleanup_dynamic_jobs() -> Any:
+    prev_accepting = scheduler_center.accepting_new_work
+    scheduler_center.accepting_new_work = True
     yield
+    scheduler_center.accepting_new_work = prev_accepting
     for job in list(scheduler_center.list_jobs()):
         name = str(job["name"])
         if name.startswith("scrape_task_"):

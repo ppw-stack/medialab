@@ -347,7 +347,7 @@ class TestTokenRefreshKeepsCache:
         from app.adapters.drivers.guangya_credential import (
             GuangyaCredential,
         )
-        from app.services.migration import persist_guangya_credential
+        from app.services.driver_service import persist_guangya_credential
 
         cred = GuangyaCredential(
             access_token="new", refresh_token="r", device_id="d", expires_at=999

@@ -363,9 +363,12 @@ async def run_task_now(task_id: int) -> dict[str, Any]:
             _register_row(row)
 
     try:
-        await scheduler_center.run_now(job_name)
+        run_result = await scheduler_center.run_now(job_name)
     except RuntimeError as exc:
         raise ServiceError(str(exc), status=409) from exc
+
+    if not run_result.ok and run_result.error:
+        raise ServiceError(run_result.error, status=409)
 
     async with session_scope() as db:
         updated = await db.get(ScrapeTask, task_id)
