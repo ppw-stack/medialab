@@ -172,6 +172,10 @@ async def _record_history(
     「未整理」而重复拷贝。失败记录（``target_path is None``）按空目标
     合并——三个调用点目前都传 ``target_path``，这条分支是防御性的，
     只为保证「同一次失败不会每轮新增一行」。
+    SQLite 视 NULL 互不相等，唯一约束挡不住并发的 ``(source_path, NULL)``
+    重复写；所以读取用 ``scalars().all()`` 取首条并清掉多余行——用
+    ``scalar_one_or_none()`` 命中多行会抛 ``MultipleResultsFound``，
+    让整个整理作业失败，而不只是重试这个文件。
     """
     from app.core.timeutils import bj_now
 
@@ -181,9 +185,12 @@ async def _record_history(
             cond.append(OrganizeHistory.target_path.is_(None))
         else:
             cond.append(OrganizeHistory.target_path == target_path)
-        row = (
+        rows = (
             await session.execute(select(OrganizeHistory).where(*cond))
-        ).scalar_one_or_none()
+        ).scalars().all()
+        row = rows[0] if rows else None
+        for duplicate in rows[1:]:
+            await session.delete(duplicate)
         values = {
             "target_path": target_path,
             "action": action,

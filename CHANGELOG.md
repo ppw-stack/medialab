@@ -51,16 +51,22 @@
   `organize_history_old_dedupe` → `create_all` 建新表 → `INSERT OR IGNORE`
   搬回全部行 → 删除暂存表。**数据不丢、无停机**；中途崩溃后下次启动自动续跑
   （暂存表已存在时直接进入搬运阶段）。
-  **回滚注意**：新键允许同一 `source_path` 有多行，旧代码按单列取
-  `scalar_one_or_none()`，超过一行会抛 `MultipleResultsFound` 让整理任务整体
-  失败。回滚旧镜像前先去重：
+  **上线与回滚**：
+  1. **升级前备份**数据库文件（`data/*.db`）——这是唯一需要提前做的动作；
+  2. 搬运在启动时**自动执行**，无开关、不依赖手工脚本；搬运行数与暂存表不一致时
+     保留暂存表并打 `organize_history 判重键扩展未完成` 警告，下次启动重试；
+  3. **回滚到旧镜像前先去重**：新键允许同一 `source_path` 有多行，旧代码按单列
+     `scalar_one_or_none()` 取值，超过一行会抛 `MultipleResultsFound` 让整理任务
+     整体失败：
 
-  ```sql
-  DELETE FROM organize_history
-  WHERE id NOT IN (SELECT MAX(id) FROM organize_history GROUP BY source_path);
-  ```
+     ```sql
+     DELETE FROM organize_history
+     WHERE id NOT IN (SELECT MAX(id) FROM organize_history GROUP BY source_path);
+     ```
 
-  或直接清空该表——旧判重语义下重跑一次整理即可，代价只是重复整理。
+     或直接清空该表——旧判重语义下重跑一次整理即可，代价只是重复整理；
+  4. 旧镜像启动后若发现残留暂存表 `organize_history_old_dedupe`，确认数据已搬完
+     再手工 `DROP TABLE`；若搬运反复失败，**还原备份 + 旧镜像启动**即可回退。
 
 ### Versioning & Deprecation
 

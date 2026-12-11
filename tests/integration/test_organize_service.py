@@ -399,6 +399,53 @@ async def test_organized_source_paths_escapes_like_wildcards(db) -> None:
     assert await _organized_source_paths(Path("/mnt/mediaXlibrary")) == {"/src/a.mkv"}
 
 
+async def test_record_history_merges_duplicate_null_target_rows(db) -> None:
+    """并发的 ``(source_path, NULL)`` 重复行不会让 upsert 抛 MultipleResultsFound。"""
+    from app.db.models import OrganizeHistory
+    from app.services.organize_service import _record_history
+    from sqlalchemy import select
+
+    async with session_scope() as session:
+        # SQLite 视 NULL 互不相等，唯一约束挡不住这两行
+        for _ in range(2):
+            session.add(
+                OrganizeHistory(
+                    source_path="/src/dup.mkv",
+                    target_path=None,
+                    action="copy",
+                    status="failed",
+                    error="旧错误",
+                )
+            )
+
+    await _record_history(
+        source_path="/src/dup.mkv",
+        target_path=None,
+        action="copy",
+        status="failed",
+        media_type=None,
+        tmdb_id=None,
+        title=None,
+        year=None,
+        season=None,
+        episode=None,
+        error="新错误",
+    )
+
+    async with session_scope() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(OrganizeHistory).where(
+                        OrganizeHistory.source_path == "/src/dup.mkv"
+                    )
+                )
+            ).scalars()
+        )
+    assert len(rows) == 1, "重复的失败记录应被合并成一条"
+    assert rows[0].error == "新错误"
+
+
 # ------------------------------------------------------------------ 源目录
 
 

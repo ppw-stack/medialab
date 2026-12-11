@@ -330,6 +330,24 @@ class DbBootstrap:
                             f"{self._ORGANIZE_HISTORY_STAGE}"
                         )
                     )
+                    # SQLite 的索引名是库级唯一，RENAME 不重命名**显式**索引
+                    # （``idx_organize_history_status`` 仍挂在暂存表上），随后
+                    # ``create_all`` 为新表建同名索引会报 already exists，
+                    # DDL 事务回滚且重命名已提交 → 每次启动都失败（崩溃循环）。
+                    # 先删显式索引；``origin != 'c'`` 的隐式索引（UNIQUE 约束）
+                    # 不能 DROP，且 RENAME 时名字已跟着表走，不会冲突。
+                    for idx in (
+                        await conn.execute(
+                            text(
+                                "PRAGMA index_list("
+                                f'"{self._ORGANIZE_HISTORY_STAGE}")'
+                            )
+                        )
+                    ).all():
+                        if idx[3] == "c":
+                            await conn.execute(
+                                text(f'DROP INDEX IF EXISTS "{idx[1]}"')
+                            )
                     logger.info(
                         "organize_history 判重键待扩展为 (source_path, target_path)，"
                         "已暂存旧表"
@@ -345,6 +363,8 @@ class DbBootstrap:
 
     async def _finish_organize_history_key_widening(self) -> None:
         """把暂存表的数据搬回新表后删除暂存表（幂等，``INSERT OR IGNORE``）。"""
+        from app.core.timeutils import bj_now
+
         engine = get_engine()
         stage = self._ORGANIZE_HISTORY_STAGE
         async with engine.begin() as conn:
@@ -361,8 +381,10 @@ class DbBootstrap:
             if common:
                 # ``created_at`` / ``updated_at`` 在模型里是非空列，老库行
                 # 可能为 NULL（ORM 默认值只在插入时补）——不兜底会被
-                # ``INSERT OR IGNORE`` 静默丢弃。
-                fallback = "COALESCE(\"{col}\", {alt}, datetime('now'))"
+                # ``INSERT OR IGNORE`` 静默丢弃。兜底值用 Python 侧
+                # ``bj_now()`` 绑定：``datetime('now')`` 是 UTC，写回会
+                # 让同一张表混进两种时区，按时间对账偏 8 小时。
+                fallback = "COALESCE(\"{col}\", {alt}, :now)"
                 select_exprs = ", ".join(
                     fallback.format(col=col, alt="organized_at")
                     if col in ("created_at", "updated_at")
@@ -374,7 +396,8 @@ class DbBootstrap:
                     text(
                         f"INSERT OR IGNORE INTO organize_history ({cols}) "
                         f"SELECT {select_exprs} FROM {stage}"
-                    )
+                    ),
+                    {"now": bj_now()},
                 )
             else:
                 # 正常编排下不会走到（``create_all`` 成功后新表列必然覆盖老表）。
@@ -385,6 +408,24 @@ class DbBootstrap:
                     "stage=%s new_cols=%s",
                     stage,
                     sorted(new_cols),
+                )
+                return
+            # ``INSERT OR IGNORE`` 会静默丢弃任何冲突行。新表刚由 create_all
+            # 建空，正常应「搬多少行就是多少行」；不一致说明有行被吞，暂存表
+            # 是唯一数据副本——保留它并告警，别把历史删了。
+            staged_count = (
+                await conn.execute(text(f"SELECT COUNT(*) FROM {stage}"))
+            ).scalar_one()
+            copied_count = (
+                await conn.execute(text("SELECT COUNT(*) FROM organize_history"))
+            ).scalar_one()
+            if staged_count != copied_count:
+                logger.warning(
+                    "organize_history 判重键扩展未完成：暂存表 %s 有 %d 行，"
+                    "新表仅 %d 行，保留暂存表待下次启动重试",
+                    stage,
+                    staged_count,
+                    copied_count,
                 )
                 return
             await conn.execute(text(f"DROP TABLE {stage}"))
