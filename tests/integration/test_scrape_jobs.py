@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,9 @@ def scrape_env(tmp_path: Path) -> Path:
         EnvSettingsManager(
             {
                 "media_library_dir": str(library),
-                "tmdb_api_key": "test-key",
+                # 运行时生成占位 Key：避免任何固定字符串被误换成真实凭据后
+                # 随提交进入 git 历史（Kody 规则：测试里也不硬编码凭据）。
+                "tmdb_api_key": secrets.token_urlsafe(16),
             }
         )
     )

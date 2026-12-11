@@ -277,9 +277,7 @@ async def test_sync_all_schedules_skips_invalid_cron(
         lambda spec: scheduler_center.validate_cron(spec.cron),
     )
 
-    src = tmp_path / "src"
     dst = tmp_path / "dst"
-    src.mkdir()
     dst.mkdir()
 
     async def _create(name: str, cron: str) -> dict[str, Any]:
