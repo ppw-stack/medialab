@@ -86,12 +86,10 @@ async function fetchReady(): Promise<ReadyResponse | null> {
  * 拉取总览所需的轻量指标。
  *
  * **不含** `GET /health/library`：那是整库断链/签名/孤儿全量体检（扫盘，
- * CIFS 上可达数十秒），只应在用户主动点「刷新状态」时跑一次；首屏每次
- * 打开都跑会让请求长时间挂起并持续占用后端。
- *
- * @param trigger 用户手动刷新（点击事件）时传入——此时顺带跑一次健康体检。
+ * CIFS 上可达数十秒），只应在用户主动点「刷新状态」时跑一次（见
+ * `refreshAll`）；首屏打开、降级横幅重试这类廉价动作都不该带上它。
  */
-async function loadAll(trigger?: Event): Promise<void> {
+async function loadAll(): Promise<void> {
   loading.value = true;
   try {
     const results = await Promise.allSettled([
@@ -123,7 +121,17 @@ async function loadAll(trigger?: Event): Promise<void> {
   } finally {
     loading.value = false;
   }
-  if (trigger) await loadHealth();
+}
+/**
+ * 「刷新状态」入口：轻量指标 + 整库健康体检。
+ *
+ * 体检单独拆出来而不是靠 `loadAll(event)` 判断——按下按钮时的
+ * `MouseEvent` 既不是可靠的意图信号，也会让降级横幅的「重试」
+ * 在重拉几个轻量接口时顺带触发数十秒的扫盘。
+ */
+async function refreshAll(): Promise<void> {
+  await loadAll();
+  await loadHealth();
 }
 /**
  * 主动跑一次整库健康体检（耗时，只在用户手动刷新时触发）。
@@ -261,7 +269,7 @@ function go(path: string): void {
       sub="个人云端媒体库闭环状态 —— PT 养号自治与媒体入库流水线一览"
     >
       <template #actions>
-        <a-button :loading="loading" @click="loadAll">
+        <a-button :loading="loading || healthLoading" @click="refreshAll">
           <template #icon><ReloadOutlined /></template>
           刷新状态
         </a-button>
@@ -283,7 +291,7 @@ function go(path: string): void {
           部分数据加载失败：{{ failedChecks.join('、') }} —— 相关指标可能为空或为
           0，不代表系统状态。
         </span>
-        <a-button size="small" :loading="loading" @click="loadAll">重试</a-button>
+        <a-button size="small" :loading="loading" @click="loadAll()">重试</a-button>
       </div>
       <!-- 1. 5 阶段入库与播放闭环流条 -->
       <section class="pipeline-card">
