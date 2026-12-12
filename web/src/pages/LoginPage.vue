@@ -34,10 +34,12 @@ async function submitLogin() {
     <div class="login-card">
       <div class="login-brand">
         <span class="brand__dot" />
-        <span class="brand__name">SeedHelper</span>
+        <span class="brand__name">MediaLab</span>
+        <span class="brand__name-mono">v4.0</span>
       </div>
-      <div class="login-title">登录</div>
-      <div class="login-sub">监控下载器，守卫免费窗口，看护做种比例。</div>
+      <div class="login-eyebrow">CONTROL PLANE · 控制台登录</div>
+      <div class="login-title">欢迎回来</div>
+      <div class="login-sub">个人云端媒体库闭环系统 —— PT 养号自治与媒体入库流水线。</div>
 
       <a-form :model="form" class="login-form" @finish="submitLogin">
         <a-form-item name="username" :rules="[{ required: true, message: '请输入用户名' }]">
@@ -56,10 +58,10 @@ async function submitLogin() {
             size="large"
             @press-enter="submitLogin"
           >
-            <template #prefix><LockOutlined style="color: var(--text-tertiary)" /></template>
+            <template #prefix><LockOutlined class="login-prefix-icon" /></template>
           </a-input-password>
         </a-form-item>
-        <a-form-item style="margin-bottom: 0">
+        <a-form-item class="login-submit-item">
           <a-button
             type="primary"
             html-type="button"
@@ -68,14 +70,14 @@ async function submitLogin() {
             size="large"
             @click="submitLogin"
           >
-            登录
+            登录控制台
           </a-button>
         </a-form-item>
       </a-form>
 
       <div class="login-foot">
         <span class="mono">SESSION · LOCAL</span>
-        <span class="mono">v0.5</span>
+        <span class="mono">WARM EDITORIAL 2.0</span>
       </div>
     </div>
   </div>
@@ -89,16 +91,16 @@ async function submitLogin() {
   align-items: center;
   justify-content: center;
   padding: var(--sp-6);
-  /* grid paper inherited from body */
 }
 
 .login-card {
   position: relative;
-  width: 400px;
+  width: 412px;
+  max-width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--r-lg);
-  padding: var(--sp-10) var(--sp-10) var(--sp-6);
+  padding: var(--sp-8) var(--sp-8) var(--sp-6);
   box-shadow: var(--shadow-lg);
 }
 
@@ -106,7 +108,16 @@ async function submitLogin() {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  margin-bottom: var(--sp-8);
+  margin-bottom: var(--sp-6);
+}
+
+.login-eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+  font-weight: 600;
+  margin-bottom: var(--sp-1);
 }
 
 .login-title {
@@ -121,10 +132,19 @@ async function submitLogin() {
   font-size: var(--text-sm);
   color: var(--text-secondary);
   margin-bottom: var(--sp-6);
+  line-height: 1.5;
 }
 
 .login-form :deep(.ant-form-item) {
   margin-bottom: var(--sp-4);
+}
+
+.login-submit-item {
+  margin-bottom: 0 !important;
+}
+
+.login-prefix-icon {
+  color: var(--text-tertiary);
 }
 
 .login-foot {
@@ -134,11 +154,7 @@ async function submitLogin() {
   display: flex;
   justify-content: space-between;
   font-size: var(--text-2xs);
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   color: var(--text-tertiary);
-}
-
-.login-foot .mono {
-  font-family: var(--font-mono);
 }
 </style>

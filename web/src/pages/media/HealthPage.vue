@@ -1,6 +1,7 @@
 <template>
-  <div class="page">
+  <div :class="props.embedded ? 'page--embedded' : 'page'">
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="媒体库 · MEDIA"
       title="库健康检查"
       sub="断链检查——签名失效、文件缺失、孤儿文件"
@@ -10,6 +11,13 @@
         <a-button size="small" :loading="loading" @click="check">重新检查</a-button>
       </template>
     </PageHeader>
+
+    <div v-else class="embedded-toolbar">
+      <span class="embedded-toolbar__hint">断链检查——签名失效、文件缺失、孤儿文件</span>
+      <div class="embedded-toolbar__actions">
+        <a-button :loading="loading" @click="check">重新检查</a-button>
+      </div>
+    </div>
 
     <a-card size="small">
       <a-spin :spinning="loading">
@@ -96,6 +104,8 @@ import { message } from 'ant-design-vue';
 import { errMsg, mediaApi as api } from '../../api';
 import type { HealthReport } from '../../types';
 import PageHeader from '../../components/PageHeader.vue';
+
+const props = defineProps<{ embedded?: boolean }>();
 
 const report = ref<HealthReport | null>(null);
 const loading = ref(false);

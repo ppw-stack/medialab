@@ -1,53 +1,61 @@
-/* Design tokens — warm editorial (OmniRoute-inspired).
+/* Design tokens — Warm Editorial 2.0 (MediaLab 4.0).
    Single source of truth. Do not hardcode hex/rgb elsewhere. */
 
 :root {
-  /* Canvas — warm white */
-  --bg-canvas: #faf8f5;
+  /* Canvas — warm alabaster paper */
+  --bg-canvas: #f8f6f1;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-inset: #f3f0ea;
-  --bg-active: #ffefef;
+  --bg-inset: #f2eee6;
+  --bg-hover: #f7f4ed;
+  --bg-active: #fff1ef;
+
+  /* Warm charcoal log console */
+  --bg-terminal: #1e1c1a;
+  --text-terminal: #eae5dc;
+  --text-terminal-muted: #9a9184;
 
   /* Grid paper */
-  --grid-color: rgba(28, 25, 23, 0.035);
+  --grid-color: rgba(28, 25, 23, 0.028);
   --grid-step: 24px;
 
   /* Borders — light warm gray hairline */
-  --border-hairline: #e8e3da;
-  --border-strong: #d4ccbe;
-  --border-active: #b8ae99;
+  --border-hairline: #e6e0d6;
+  --border-strong: #d1c8b8;
+  --border-active: #b5aa96;
 
   /* Text */
   --text-primary: #1a1815;
-  --text-secondary: #6b655a;
-  --text-tertiary: #948c7e;
-  --text-disabled: #b8b0a0;
+  --text-secondary: #666055;
+  --text-tertiary: #91897b;
+  --text-disabled: #bcb4a6;
 
-  /* Brand — single red accent */
-  --accent-red: #f25c54;
-  --accent-red-strong: #dc483f;
-  --accent-red-soft: rgba(242, 92, 84, 0.08);
-  --accent-red-softer: rgba(242, 92, 84, 0.04);
+  /* Brand — restrained editorial vermilion */
+  --accent-red: #e85046;
+  --accent-red-strong: #d13e34;
+  --accent-red-soft: rgba(232, 80, 70, 0.08);
+  --accent-red-softer: rgba(232, 80, 70, 0.04);
 
-  /* Semantic statuses */
-  --status-green: #16a34a;
-  --status-green-soft: rgba(22, 163, 74, 0.1);
-  --status-amber: #d97706;
-  --status-amber-soft: rgba(217, 119, 6, 0.1);
-  --status-red: #dc2626;
-  --status-red-soft: rgba(220, 38, 38, 0.1);
-  --status-grey: #948c7e;
+  /* Semantic statuses — editorial grade */
+  --status-green: #15803d;
+  --status-green-soft: #ecfdf3;
+  --status-amber: #b45309;
+  --status-amber-soft: #fef3c7;
+  --status-red: #b91c1c;
+  --status-red-soft: #fee2e2;
+  --status-blue: #2563eb;
+  --status-blue-soft: #eff6ff;
+  --status-grey: #91897b;
 
-  /* Menu icon palette — 6 color cycle */
-  --icon-red: #f25c54;
-  --icon-violet: #7c5cff;
-  --icon-green: #22c55e;
-  --icon-blue: #3b82f6;
-  --icon-amber: #f59e0b;
-  --icon-pink: #ec4899;
-  --icon-cyan: #06b6d4;
-  --icon-gold: #d4a017;
+  /* Legacy icon color tokens (retained for semantic accents where needed) */
+  --icon-red: #e85046;
+  --icon-violet: #6d28d9;
+  --icon-green: #15803d;
+  --icon-blue: #2563eb;
+  --icon-amber: #b45309;
+  --icon-pink: #be185d;
+  --icon-cyan: #0e7490;
+  --icon-gold: #a16207;
 
   /* Typography */
   --font-sans:
@@ -62,9 +70,9 @@
   --text-base: 14px;
   --text-md: 16px;
   --text-lg: 20px;
-  --text-xl: 28px;
-  --text-2xl: 36px;
-  --text-3xl: 48px;
+  --text-xl: 26px;
+  --text-2xl: 32px;
+  --text-3xl: 44px;
 
   /* Spacing */
   --sp-1: 4px;
@@ -80,18 +88,18 @@
   /* Radius */
   --r-sm: 8px;
   --r-md: 12px;
-  --r-lg: 16px;
+  --r-lg: 14px;
   --r-xl: 20px;
 
-  /* Shadow — very light */
-  --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.04);
-  --shadow-md: 0 2px 8px rgba(28, 25, 23, 0.06);
-  --shadow-lg: 0 8px 24px rgba(28, 25, 23, 0.1);
+  /* Shadow — feather-light */
+  --shadow-sm: 0 1px 2px rgba(26, 24, 21, 0.03);
+  --shadow-md: 0 2px 8px rgba(26, 24, 21, 0.05);
+  --shadow-lg: 0 8px 24px rgba(26, 24, 21, 0.08);
 
   /* Layout */
-  --sider-w: 280px;
+  --sider-w: 248px;
   --sider-w-collapsed: 64px;
-  --header-h: 64px;
+  --header-h: 56px;
   --telemetry-h: 40px;
 
   /* Motion */

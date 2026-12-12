@@ -1476,6 +1476,7 @@ export interface ReadyResponse {
   status: string;
   database: boolean;
   cache: CacheStats | null;
+  degradations?: Record<string, unknown>;
 }
 
 // ---- 目录浏览 ----

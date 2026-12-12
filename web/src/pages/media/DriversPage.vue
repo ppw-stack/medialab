@@ -1,6 +1,7 @@
 <template>
-  <div class="page">
+  <div :class="props.embedded ? 'page--embedded' : 'page'">
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="媒体库 · MEDIA"
       title="存储源"
       sub="光鸭盘账号——凭据、容量与直链能力"
@@ -11,6 +12,14 @@
         <a-button type="primary" size="small" @click="openCreate">新增</a-button>
       </template>
     </PageHeader>
+
+    <div v-else class="embedded-toolbar">
+      <span class="embedded-toolbar__hint">光鸭盘账号——凭据、容量与直链能力</span>
+      <div class="embedded-toolbar__actions">
+        <a-button :loading="probingAll" @click="probeAll">全部测连</a-button>
+        <a-button type="primary" @click="openCreate">新增存储源</a-button>
+      </div>
+    </div>
 
     <a-card size="small">
       <DataTable
@@ -525,6 +534,8 @@ import { newestFirst } from '../../utils/logs';
 import DataTable from '../../components/DataTable.vue';
 import DirBrowser from '../../components/DirBrowser.vue';
 import PageHeader from '../../components/PageHeader.vue';
+
+const props = defineProps<{ embedded?: boolean }>();
 
 const drivers = ref<Driver[]>([]);
 const loading = ref(false);

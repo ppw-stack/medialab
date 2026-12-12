@@ -1,144 +1,216 @@
 <template>
-  <div class="page">
+  <div class="uploads-page">
     <PageHeader
-      eyebrow="媒体库 · MEDIA"
-      title="数据同步"
-      sub="本地 → 网盘——监听目录、上传、同步后可删本地"
-      compact
+      eyebrow="PIPELINE · 入库流水线"
+      title="上云同步"
+      sub="本地待传目录 → 网盘双通道同步（大文件串行保稳 · 小文件并发提速 · 冲突默认保留大的）"
     >
       <template #actions>
-        <a-button type="primary" size="small" @click="openCreate"> 新建任务 </a-button>
+        <a-button type="primary" @click="openCreate">新建同步任务</a-button>
       </template>
     </PageHeader>
 
-    <a-row :gutter="16">
-      <a-col :xs="24" :lg="14">
-        <a-card size="small">
-          <a-spin :spinning="loading">
-            <a-list :data-source="tasks" size="small" :locale="{ emptyText: '暂无上传任务' }">
-              <template #renderItem="{ item }">
-                <a-list-item>
-                  <a-space direction="vertical" :size="2" class="task-main">
-                    <a-space>
-                      <strong>{{ item.name }}</strong>
-                      <a-tag :color="item.enabled ? 'green' : 'default'">
-                        {{ item.enabled ? '已启用' : '已停用' }}
-                      </a-tag>
-                      <a-tag v-if="item.aggregate_group_id" color="purple"> 聚合组 </a-tag>
-                      <a-tag v-if="item.aggregate_sub_path" color="cyan">
-                        子目录 {{ item.aggregate_sub_path }}
-                      </a-tag>
-                      <a-tag :color="item.listening ? 'blue' : 'orange'">
-                        {{ item.listening ? '监听中' : '未监听' }}
-                      </a-tag>
-                      <a-tag v-if="item.dropped" color="red"> 已丢 {{ item.dropped }} </a-tag>
-                    </a-space>
-                    <span class="muted mono break-any">
-                      {{ item.watch_root }} →
-                      <template v-if="item.aggregate_group_id">
-                        聚合组 {{ groupNameOf(item.aggregate_group_id) }}（{{
-                          item.target_path || item.target_file_id
-                        }}）
-                      </template>
-                      <template v-else>
-                        {{ item.target_path || item.target_file_id }}
-                      </template>
-                    </span>
-                    <a-space :size="12" class="muted">
-                      <span>已上传 {{ item.total_uploaded }}</span>
-                      <span>失败 {{ item.total_failed }}</span>
-                      <span>{{ formatBytes(item.total_bytes) }}</span>
-                    </a-space>
-                    <!-- 正在传 / 小文件是**长文件名**，独立成行——
-                         挤在统计行里会把整行撑爆（见 .task-main 注释） -->
-                    <span v-if="item.current" class="muted mono break-any">
-                      正在传：{{ item.current }}
-                    </span>
-                    <span v-if="item.current_small" class="muted mono break-any">
-                      小文件：{{ item.current_small }}
-                    </span>
-                  </a-space>
-                  <a-space class="task-actions">
-                    <a-button size="small" @click="openDetail(item)">详情</a-button>
-                    <a-button size="small" @click="openEdit(item)">编辑</a-button>
-                    <a-button size="small" @click="toggleEnabled(item)">
-                      {{ item.enabled ? '停用' : '启用' }}
-                    </a-button>
-                    <a-popconfirm
-                      title="删除这个上传任务？"
-                      description="不会删除云端已有的文件。"
-                      @confirm="remove(item)"
-                    >
-                      <a-button size="small" danger>删除</a-button>
-                    </a-popconfirm>
-                  </a-space>
-                </a-list-item>
-              </template>
-            </a-list>
-          </a-spin>
-        </a-card>
-      </a-col>
+    <div class="uploads-grid">
+      <!-- 左栏：任务列表 -->
+      <div class="uploads-list-col">
+        <a-spin :spinning="loading">
+          <a-empty
+            v-if="!tasks.length"
+            description="暂无上传任务，点击右上角「新建同步任务」"
+            class="uploads-empty"
+          />
+          <div v-else class="upload-cards">
+            <div
+              v-for="item in tasks"
+              :key="item.id"
+              class="upload-card"
+              :class="{
+                'upload-card--active': current?.id === item.id,
+                'upload-card--disabled': !item.enabled,
+              }"
+            >
+              <div class="upload-card__head">
+                <button type="button" class="upload-card__select" @click="openDetail(item)">
+                  <span class="upload-card__name">{{ item.name }}</span>
+                  <span
+                    class="status-pill"
+                    :class="item.listening ? 'status-pill--info' : 'status-pill--neutral'"
+                  >
+                    {{ item.listening ? '监听中' : item.enabled ? '未监听' : '已停用' }}
+                  </span>
+                  <span v-if="item.aggregate_group_id" class="status-pill status-pill--neutral">
+                    聚合组
+                  </span>
+                  <span class="status-pill status-pill--ok">
+                    {{ item.conflict_policy === 1 ? '冲突: 保留大的' : '冲突: 本地优先' }}
+                  </span>
+                  <span v-if="item.delete_after_upload" class="status-pill status-pill--neutral">
+                    传后删本地+空目录
+                  </span>
+                  <span v-if="item.dropped" class="status-pill status-pill--danger">
+                    已丢 {{ item.dropped }}
+                  </span>
+                </button>
+              </div>
 
-      <a-col :xs="24" :lg="10">
-        <a-card size="small" title="任务详情">
-          <a-empty v-if="!current" description="选择一个任务查看运行状态" style="margin: 24px 0" />
-          <template v-else>
-            <a-descriptions bordered :column="1" size="small">
-              <a-descriptions-item label="名称">{{ current.name }}</a-descriptions-item>
-              <a-descriptions-item label="监听目录">
-                <span class="mono">
-                  {{ current.watch_root }}
+              <button type="button" class="upload-card__body" @click="openDetail(item)">
+                <div class="upload-path mono break-any">
+                  {{ item.watch_root }} →
+                  <template v-if="item.aggregate_group_id">
+                    聚合组 {{ groupNameOf(item.aggregate_group_id) }}（{{
+                      item.aggregate_sub_path || item.target_path || item.target_file_id
+                    }}）
+                  </template>
+                  <template v-else>
+                    {{ item.target_path || item.target_file_id }}
+                  </template>
+                </div>
+
+                <!-- 双通道状态区 -->
+                <div v-if="item.current || item.current_small" class="channel-box">
+                  <div class="channel-row">
+                    <span class="channel-row__label">大文件通道 · 串行 1/1</span>
+                    <span class="mono break-any channel-row__val">
+                      {{ item.current || '空闲' }}
+                    </span>
+                  </div>
+                  <div class="channel-row">
+                    <span class="channel-row__label">
+                      小文件通道 · 并发 {{ item.concurrency }}
+                    </span>
+                    <span class="mono break-any channel-row__val">
+                      {{ item.current_small || '空闲' }}
+                    </span>
+                  </div>
+                </div>
+              </button>
+
+              <div class="upload-card__foot">
+                <span class="mono muted">
+                  已上传 {{ item.total_uploaded }} · 失败 {{ item.total_failed }} ·
+                  {{ formatBytes(item.total_bytes) }}
                 </span>
-              </a-descriptions-item>
-              <a-descriptions-item label="云端目标">
-                {{ current.target_path || current.target_file_id }}
-              </a-descriptions-item>
-              <a-descriptions-item label="状态">
-                <a-tag :color="current.listening ? 'blue' : 'orange'">
-                  {{ current.listening ? '监听中' : '未监听' }}
-                </a-tag>
-                <a-tag v-if="runtime?.syncing" color="processing">同步中</a-tag>
-              </a-descriptions-item>
-              <a-descriptions-item label="统计">
-                上传 {{ current.total_uploaded }} · 失败 {{ current.total_failed }} ·
-                {{ formatBytes(current.total_bytes) }}
-              </a-descriptions-item>
-              <a-descriptions-item v-if="runtime" label="队列">
-                大 {{ runtime.queue_large ?? 0 }} · 小 {{ runtime.queue_small ?? 0 }} · 溢出
-                {{ runtime.overflow ?? 0 }}
-                <a-tag v-if="runtime.dropped" color="red" style="margin-left: 6px">
-                  已丢 {{ runtime.dropped }}
-                </a-tag>
-              </a-descriptions-item>
-              <a-descriptions-item v-if="watch" label="监听事件">
-                {{ watch.events ?? 0 }} 次事件 · 投递 {{ watch.dispatched ?? 0 }} · 过滤
-                {{ watch.filtered ?? 0 }}
-              </a-descriptions-item>
-              <a-descriptions-item v-if="runtime?.error" label="错误">
-                <span class="error-text">{{ runtime.error }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item v-if="current.runtime_error" label="任务错误">
-                <span class="error-text">{{ current.runtime_error }}</span>
-              </a-descriptions-item>
-            </a-descriptions>
-
-            <a-space style="margin-top: 12px">
-              <a-button type="primary" size="small" :loading="syncing" @click="syncNow">
-                立即全量同步
-              </a-button>
-              <span class="muted">补偿事件流漏掉的文件</span>
-            </a-space>
-
-            <div class="logs">
-              <div v-for="(line, i) in runtimeLogs" :key="i" class="log-line">
-                <span class="log-time">{{ logTime(line) }}</span>
-                <span class="log-text">{{ logText(line) }}</span>
+                <div class="upload-card__actions">
+                  <a-button size="small" type="link" @click="openDetail(item)">详情</a-button>
+                  <a-button size="small" type="link" @click="openEdit(item)">编辑</a-button>
+                  <a-button size="small" type="link" @click="toggleEnabled(item)">
+                    {{ item.enabled ? '停用' : '启用' }}
+                  </a-button>
+                  <a-popconfirm
+                    title="删除这个上传任务？"
+                    description="不会删除云端已有的文件。"
+                    @confirm="remove(item)"
+                  >
+                    <a-button size="small" type="link" danger>删除</a-button>
+                  </a-popconfirm>
+                </div>
               </div>
             </div>
-          </template>
-        </a-card>
-      </a-col>
-    </a-row>
+          </div>
+        </a-spin>
+      </div>
+
+      <!-- 右栏：吸顶任务详情与暖炭黑实时日志终端 -->
+      <aside class="inspector-card">
+        <div class="inspector-card__head">
+          <div class="inspector-card__title-wrap">
+            <span class="inspector-dot" :class="{ 'inspector-dot--active': current?.listening }" />
+            <span class="inspector-card__title">
+              {{ current ? `任务详情 · ${current.name}` : '任务详情' }}
+            </span>
+          </div>
+          <span class="mono inspector-card__eyebrow">INSPECTOR</span>
+        </div>
+
+        <a-empty v-if="!current" description="选择一个任务查看运行状态" class="uploads-empty" />
+
+        <template v-else>
+          <div class="inspector-actions">
+            <a-button type="primary" size="small" :loading="syncing" @click="syncNow">
+              立即全量同步
+            </a-button>
+            <a-button size="small" @click="openEdit(current)">编辑配置</a-button>
+            <span class="muted">补偿事件流漏掉的文件</span>
+          </div>
+
+          <div class="telemetry-grid">
+            <div class="telemetry-tile">
+              <div class="telemetry-tile__label">大文件队列</div>
+              <div class="telemetry-tile__val mono">
+                {{ runtime?.queue_large ?? 0 }}
+                <span class="muted">串行 1</span>
+              </div>
+            </div>
+            <div class="telemetry-tile">
+              <div class="telemetry-tile__label">小文件队列</div>
+              <div class="telemetry-tile__val mono">
+                {{ runtime?.queue_small ?? 0 }}
+                <span class="muted">并发 {{ current.concurrency }}</span>
+              </div>
+            </div>
+            <div class="telemetry-tile">
+              <div class="telemetry-tile__label">溢出 / 丢弃</div>
+              <div class="telemetry-tile__val mono">
+                {{ runtime?.overflow ?? 0 }} / {{ runtime?.dropped ?? current.dropped }}
+              </div>
+            </div>
+            <div class="telemetry-tile">
+              <div class="telemetry-tile__label">监听事件</div>
+              <div class="telemetry-tile__val mono">
+                {{ watch?.events ?? 0 }}
+                <span class="muted">投递 {{ watch?.dispatched ?? 0 }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="inspector-meta">
+            <div class="inspector-meta__row">
+              <span class="muted">同步策略</span>
+              <span>
+                {{
+                  current.conflict_policy === 1
+                    ? '保留大的（云端更大时跳过并按配置清理本地）'
+                    : '本地优先（覆盖云端旧版本）'
+                }}
+              </span>
+            </div>
+            <div class="inspector-meta__row">
+              <span class="muted">监听状态</span>
+              <span>
+                <span
+                  class="status-pill"
+                  :class="current.listening ? 'status-pill--info' : 'status-pill--warn'"
+                >
+                  {{ current.listening ? '监听中' : '未监听' }}
+                </span>
+                <span v-if="runtime?.syncing" class="status-pill status-pill--info sync-tag">
+                  全量同步中
+                </span>
+              </span>
+            </div>
+            <div v-if="runtime?.error || current.runtime_error" class="inspector-meta__row">
+              <span class="muted">异常信息</span>
+              <span class="error-text">{{ runtime?.error || current.runtime_error }}</span>
+            </div>
+          </div>
+
+          <!-- 暖炭黑等宽实时日志终端（最新置顶） -->
+          <div class="terminal-console">
+            <div class="terminal-console__head">
+              <span>实时运行日志 · 最新置顶</span>
+              <span class="terminal-dot" />
+            </div>
+            <div class="terminal-console__body">
+              <div v-if="!runtimeLogs.length" class="terminal-empty">暂无运行日志</div>
+              <div v-for="(line, i) in runtimeLogs" :key="i" class="terminal-console__line">
+                <span class="terminal-console__time">{{ logTime(line) }}</span>
+                <span class="terminal-console__text">{{ logText(line) }}</span>
+              </div>
+            </div>
+          </div>
+        </template>
+      </aside>
+    </div>
 
     <!-- 新建 / 编辑 -->
     <a-modal
@@ -864,28 +936,278 @@ function logText(line: string): string {
 </script>
 
 <style scoped>
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+.uploads-page {
+  min-height: 100%;
 }
 
-/*
-  任务列表项：内容块与按钮组是 `.ant-list-item`（display:flex +
-  justify-content:space-between，antd 4.x **无 flex-wrap**）的两个直接
-  flex 子项。子项默认 `min-width: auto`——监听根 / 云端目标 / 正在传的
-  **长 ASCII 路径**没有断行点，会把内容块撑到超过容器宽，按钮组被
-  space-between 推出卡片右缘（375px 视口实测「详情/编辑/停用/删除」
-  四个按钮悬在卡片外，路径被遮挡）。
-*/
-.task-main {
-  /* flex:1 占满按钮组之外的剩余空间（与 space-between 等效的布局），
-     min-width:0 允许随容器压缩——两者缺一不可 */
-  flex: 1 1 0;
+.uploads-grid {
+  padding: 0 var(--sp-8) var(--sp-8);
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: var(--sp-5);
+  align-items: start;
+}
+
+.uploads-list-col {
   min-width: 0;
 }
 
-.task-actions {
+.uploads-empty {
+  padding: var(--sp-8) 0;
+}
+
+.upload-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.upload-card {
+  position: relative;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+
+.upload-card:hover {
+  border-color: var(--border-strong);
+}
+
+.upload-card--active {
+  border-color: var(--accent-red);
+  box-shadow: inset 3px 0 0 var(--accent-red);
+}
+
+.upload-card--disabled {
+  opacity: 0.72;
+}
+
+.upload-card__head {
+  padding: var(--sp-3) var(--sp-4) 0;
+}
+
+.upload-card--active .upload-card__head {
+  background: var(--bg-active);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.upload-card__select {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.upload-card__name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.upload-card__body {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: var(--sp-3) var(--sp-4);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.upload-path {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.channel-box {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.channel-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.channel-row__label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.channel-row__val {
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+
+.upload-card__foot {
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.upload-card__actions {
+  display: flex;
+  align-items: center;
+}
+
+.inspector-card {
+  position: sticky;
+  top: var(--sp-4);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-sm);
+  padding: var(--sp-4) var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.inspector-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.inspector-card__title-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.inspector-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
   flex-shrink: 0;
+}
+
+.inspector-dot--active {
+  background: var(--accent-red);
+}
+
+.inspector-card__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-card__eyebrow {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  letter-spacing: 0.08em;
+}
+
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+
+.telemetry-tile {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-sm);
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.telemetry-tile__label {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.telemetry-tile__val {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.inspector-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  font-size: var(--text-xs);
+}
+
+.inspector-meta__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  align-items: flex-start;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.inspector-meta__row:last-child {
+  border-bottom: none;
+}
+
+.sync-tag {
+  margin-left: 6px;
+}
+
+.terminal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-green);
+}
+
+.terminal-empty {
+  color: var(--text-terminal-muted);
+  text-align: center;
+  padding: var(--sp-4) 0;
 }
 
 /* 长 ASCII 串（路径 / 文件名）无自然断点——anywhere 允许任意字符间断行 */
@@ -893,66 +1215,42 @@ function logText(line: string): string {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 767px) {
-  /* 手机端：内容块独占一行，按钮组换行到下一行（保持右对齐）——
-     4 个按钮 + 标签 + 路径挤一行必爆 */
-  .task-main {
-    flex-basis: 100%;
-  }
-
-  :deep(.ant-list-item) {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-
-  .task-actions {
-    margin-left: auto;
-  }
-}
-
 .hint {
   margin-top: 4px;
 }
 
 .error-text {
-  color: #cf1322;
+  color: var(--status-red);
 }
 
 .target-picker {
   width: 100%;
 }
 
-/* 候选落点表（聚合模式）：与表单其它块保持一点间距 */
 .candidate-box {
   margin-top: 8px;
   width: 100%;
 }
 
-.logs {
-  margin-top: 12px;
-  max-height: 260px;
-  overflow-y: auto;
-  border: 1px solid #f0f0f0;
-  border-radius: 4px;
-  padding: 6px;
-  background: #fafafa;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+@media (max-width: 1080px) {
+  .uploads-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .inspector-card {
+    position: static;
+  }
 }
 
-.log-line {
-  display: flex;
-  gap: 8px;
-  line-height: 1.7;
+@media (max-width: 991px) {
+  .uploads-grid {
+    padding: 0 var(--sp-5) var(--sp-6);
+  }
 }
 
-.log-time {
-  color: #bbb;
-  flex-shrink: 0;
-}
-
-.log-text {
-  white-space: pre-wrap;
-  word-break: break-all;
+@media (max-width: 767px) {
+  .uploads-grid {
+    padding: 0 var(--sp-3) var(--sp-5);
+  }
 }
 </style>

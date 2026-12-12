@@ -1,6 +1,7 @@
 <template>
-  <div class="page">
+  <div :class="props.embedded ? 'page--embedded' : 'page'">
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="媒体库 · MEDIA"
       title="签名密钥"
       sub="中转 URL 的签名轮换——轮换后旧链接全部失效"
@@ -77,6 +78,8 @@ import { ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { api, errMsg } from '../../api';
 import PageHeader from '../../components/PageHeader.vue';
+
+const props = defineProps<{ embedded?: boolean }>();
 
 const newSecret = ref('');
 const rotatedSecret = ref('');

@@ -292,7 +292,7 @@ samp {
 
 .ant-table-tbody > tr:hover > td,
 .ant-table-tbody > tr.ant-table-row-hover > td {
-  background: var(--accent-red-softer) !important;
+  background: var(--bg-hover) !important;
 }
 
 .ant-table-tbody > tr.ant-table-row-selected > td {
@@ -586,10 +586,15 @@ samp {
   负 margin 让标题区「顶到」容器边缘（与辅种域的效果一致），
   再用 border-bottom 分隔内容。
 */
-.page > .page-header {
+.page > .page-header,
+.page > .page-header-wrap {
   margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) var(--sp-4);
-  background: var(--bg-surface);
+  background: transparent;
   border-bottom: 1px solid var(--border-hairline);
+}
+
+.page--embedded {
+  padding: 0;
 }
 
 /* 单行省略号——需要配合 max-width（否则不截断）。
@@ -767,11 +772,13 @@ samp {
 }
 
 .page-header__eyebrow {
-  font-size: var(--text-xs);
-  letter-spacing: 0.04em;
-  color: var(--accent-red);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
   font-weight: 600;
-  margin-bottom: var(--sp-2);
+  margin-bottom: var(--sp-1);
 }
 
 .page-header__title {
@@ -799,7 +806,7 @@ samp {
   color: var(--text-secondary);
 }
 
-/* Logo in sidebar */
+/* Logo in sidebar — clean editorial vermilion dot */
 .brand {
   display: flex;
   align-items: center;
@@ -810,38 +817,33 @@ samp {
 }
 
 .brand__dot {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--r-sm);
-  background: linear-gradient(135deg, var(--accent-red) 0%, #ff8a80 100%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent-red);
+  box-shadow: 0 0 0 3px var(--accent-red-soft);
+  display: inline-block;
   flex-shrink: 0;
-}
-
-.brand__dot::after {
-  content: 'S';
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 700;
-  font-family: var(--font-sans);
 }
 
 .brand__name {
   font-family: var(--font-sans);
   font-weight: 700;
-  font-size: var(--text-md);
+  font-size: 16px;
   color: var(--text-primary);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 
 .brand__name-mono {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  font-weight: 400;
-  margin-left: var(--sp-2);
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-weight: 500;
+  margin-left: auto;
 }
 
 /* Menu icon chips — 6 color cycle */
@@ -1081,4 +1083,262 @@ samp {
   .ant-modal-content {
     padding: var(--sp-3) !important;
   }
+}
+
+/* ============================================================
+   Warm Editorial 2.0 — Hub Tabs, KPI Strip, Pills & Log Console
+   ============================================================ */
+
+.hub-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  overflow-x: auto;
+}
+
+.hub-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 2px var(--sp-3);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--t-fast) var(--ease);
+}
+
+.hub-tab:hover {
+  color: var(--text-primary);
+}
+
+.hub-tab--active {
+  color: var(--accent-red);
+  font-weight: 600;
+}
+
+.hub-tab--active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent-red);
+  border-radius: 2px 2px 0 0;
+}
+
+.hub-tab__badge {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+
+.hub-tab__badge--warn {
+  background: var(--status-amber-soft);
+  color: var(--status-amber);
+}
+
+.hub-body {
+  padding: var(--sp-5) var(--sp-8) var(--sp-8);
+}
+
+@media (max-width: 991px) {
+  .hub-body {
+    padding: var(--sp-4) var(--sp-5) var(--sp-6);
+  }
+}
+
+@media (max-width: 767px) {
+  .hub-body {
+    padding: var(--sp-3) var(--sp-3) var(--sp-5);
+  }
+}
+
+/* Embedded subpage toolbar (replaces duplicate PageHeader inside Hubs) */
+.embedded-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-4);
+}
+
+.embedded-toolbar__hint {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.embedded-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+/* KPI summary strip */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-5);
+}
+
+@media (max-width: 1100px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 575px) {
+  .kpi-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-md);
+  padding: var(--sp-4) var(--sp-5);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.kpi-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.kpi-card__label {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.kpi-card__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.kpi-card__value {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* Semantic status pills (editorial grade) */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.status-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.status-pill--ok {
+  background: var(--status-green-soft);
+  color: var(--status-green);
+}
+
+.status-pill--warn {
+  background: var(--status-amber-soft);
+  color: var(--status-amber);
+}
+
+.status-pill--danger {
+  background: var(--status-red-soft);
+  color: var(--status-red);
+}
+
+.status-pill--info {
+  background: var(--status-blue-soft);
+  color: var(--status-blue);
+}
+
+.status-pill--neutral {
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+
+/* Warm-charcoal monospace live log console */
+.terminal-console {
+  background: var(--bg-terminal);
+  color: var(--text-terminal);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.terminal-console__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-terminal-muted);
+}
+
+.terminal-console__body {
+  padding: var(--sp-3);
+  max-height: 300px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.terminal-console__line {
+  display: flex;
+  gap: var(--sp-2);
+  word-break: break-word;
+}
+
+.terminal-console__line + .terminal-console__line {
+  margin-top: 3px;
+}
+
+.terminal-console__time {
+  color: var(--text-terminal-muted);
+  flex-shrink: 0;
+}
+
+.terminal-console__text {
+  color: var(--text-terminal);
 }
