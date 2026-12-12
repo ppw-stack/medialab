@@ -47,20 +47,15 @@ export function healthIssueTotal(report: HealthReport | null | undefined): numbe
   );
 }
 
-/** 触发 STRM 扫描所需的存储源字段（结构化子集，便于单测构造）。 */
-export interface ScanTargetLike {
-  name: string;
-  enabled: boolean;
-  media_cid: string | null;
-  output_dir: string | null;
-}
-
 /**
  * 可扫描的存储源：启用，且媒体库目录与本地目录都已配置。
  *
  * 缺任一项的源触发扫描只会拿到后端报错，所以在发起前就过滤掉。
+ * （形状用结构化子集，`Driver` 可直接传入，单测也不必构造完整 DTO。）
  */
-export function selectScanTargets<T extends ScanTargetLike>(drivers: readonly T[]): T[] {
+export function selectScanTargets<
+  T extends { enabled: boolean; media_cid: string | null; output_dir: string | null },
+>(drivers: readonly T[]): T[] {
   return drivers.filter((d) => d.enabled && Boolean(d.media_cid) && Boolean(d.output_dir));
 }
 
@@ -90,12 +85,6 @@ export function isAlreadyScanning(reason: unknown): boolean {
   return (reason as { status?: unknown }).status === 409;
 }
 
-/** 一个存储源的扫描触发失败：展示名 + 原始错误（由调用方交给 `errMsg` 翻译）。 */
-export interface ScanFailure {
-  name: string;
-  reason: unknown;
-}
-
 /**
  * 逐个存储源的扫描触发失败。
  *
@@ -105,8 +94,8 @@ export interface ScanFailure {
 export function collectScanFailures(
   targets: readonly { name: string }[],
   results: readonly PromiseSettledResult<unknown>[],
-): ScanFailure[] {
-  const failures: ScanFailure[] = [];
+): { name: string; reason: unknown }[] {
+  const failures: { name: string; reason: unknown }[] = [];
   results.forEach((r, i) => {
     if (r.status === 'fulfilled') return;
     if (isAlreadyScanning(r.reason)) return;
