@@ -26,6 +26,7 @@ import type {
   UploadTask,
 } from '../types';
 import { formatBytes, formatSignedBytes } from '../utils/format';
+import { healthIssueTotal, netUploadBytes7d, watermarkPercent } from '../utils/overview';
 
 const router = useRouter();
 const loading = ref(false);
@@ -167,11 +168,7 @@ const aggregatePendingBytes = computed(() =>
   aggregateStats.value.reduce((acc, g) => acc + g.pending_bytes, 0),
 );
 
-const healthIssueCount = computed(() => {
-  const h = healthReport.value;
-  if (!h) return 0;
-  return h.stale_count + h.missing_files_count + h.orphan_files_count + h.invalid_signature_count;
-});
+const healthIssueCount = computed(() => healthIssueTotal(healthReport.value));
 
 const cacheHitRate = computed(() => {
   const c = ready.value?.cache;
@@ -184,18 +181,11 @@ const cacheHitRate = computed(() => {
 const enabledSitesCount = computed(() => sites.value.filter((s) => s.enabled).length);
 const breakerCount = computed(() => freeSeed.value?.breaker_sites.length ?? 0);
 
-const netUpload7d = computed(() => {
-  const s = traffic7d.value?.summary;
-  if (!s) return null;
-  return s.total_upload_delta - s.total_download_delta;
-});
+const netUpload7d = computed(() => netUploadBytes7d(traffic7d.value?.summary));
 
-const watermarkPercent = computed(() => {
-  const active = freeSeed.value?.active_downloads;
-  const max = freeSeed.value?.max_active_downloads ?? 0;
-  if (active === undefined || active === null || max <= 0) return 0;
-  return Math.min(100, Math.round((active / max) * 100));
-});
+const watermarkPercentValue = computed(() =>
+  watermarkPercent(freeSeed.value?.active_downloads, freeSeed.value?.max_active_downloads ?? 0),
+);
 
 function shortTime(ts: string): string {
   const parts = ts.split(' ');
@@ -516,7 +506,10 @@ function go(path: string): void {
               </div>
               <div class="pt-kpi-box__foot">
                 <div class="mini-bar">
-                  <div class="mini-bar__fill" :style="{ width: `${String(watermarkPercent)}%` }" />
+                  <div
+                    class="mini-bar__fill"
+                    :style="{ width: `${String(watermarkPercentValue)}%` }"
+                  />
                 </div>
               </div>
             </div>
