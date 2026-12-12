@@ -8,7 +8,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
-import { ApiError, api, errMsg, mediaApi } from '../api';
+import { api, errMsg, mediaApi } from '../api';
 import PageHeader from '../components/PageHeader.vue';
 import type {
   AggregateGroupStats,
@@ -26,7 +26,14 @@ import type {
   UploadTask,
 } from '../types';
 import { formatBytes, formatSignedBytes } from '../utils/format';
-import { healthIssueTotal, netUploadBytes7d, watermarkPercent } from '../utils/overview';
+import {
+  collectScanFailures,
+  failedRequestLabels,
+  healthIssueTotal,
+  netUploadBytes7d,
+  selectScanTargets,
+  watermarkPercent,
+} from '../utils/overview';
 
 const router = useRouter();
 const loading = ref(false);
@@ -115,9 +122,7 @@ async function loadAll(): Promise<void> {
     if (results[7].status === 'fulfilled') aggregateStats.value = results[7].value;
     if (results[8].status === 'fulfilled') mediaStats.value = results[8].value;
     if (results[9].status === 'fulfilled') ready.value = results[9].value;
-    failedChecks.value = results.flatMap((r, i) =>
-      r.status === 'rejected' ? [REQ_LABELS[i] ?? `接口 ${String(i + 1)}`] : [],
-    );
+    failedChecks.value = failedRequestLabels(results, REQ_LABELS);
   } finally {
     loading.value = false;
   }
@@ -229,7 +234,7 @@ async function triggerScanAll(): Promise<void> {
   scanning.value = true;
   try {
     const drivers = await mediaApi.get<Driver[]>('/drivers');
-    const targets = drivers.filter((d) => d.enabled && d.media_cid && d.output_dir);
+    const targets = selectScanTargets(drivers);
     if (targets.length === 0) {
       message.warning('没有可扫描的存储源，请先在「媒体库 → 存储源」补齐媒体库目录与本地目录');
       return;
@@ -237,14 +242,9 @@ async function triggerScanAll(): Promise<void> {
     const results = await Promise.allSettled(
       targets.map((d) => mediaApi.post<{ job_id: string }>(`/drivers/${String(d.id)}/scan`)),
     );
-    const failed: string[] = [];
-    results.forEach((r, i) => {
-      if (r.status === 'fulfilled') return;
-      // 409 = 该存储源已有任务在跑：接管既有任务即可，不算失败
-      if (r.reason instanceof ApiError && r.reason.status === 409) return;
-      const name = targets[i]?.name ?? `存储源 #${String(i + 1)}`;
-      failed.push(`${name}：${errMsg(r.reason)}`);
-    });
+    const failed = collectScanFailures(targets, results).map(
+      (f) => `${f.name}：${errMsg(f.reason)}`,
+    );
     const started = results.length - failed.length;
     if (started > 0) message.success(`已触发 ${String(started)} 个存储源的 STRM 增量扫描`);
     if (failed.length > 0) message.error(`部分存储源触发失败：${failed.join('；')}`);
