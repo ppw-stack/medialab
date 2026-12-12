@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { message } from 'ant-design-vue';
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { errMsg } from '../api';
 import PageHeader from '../components/PageHeader.vue';
 import { resolveHubTab } from '../utils/nav';
 import DownloadersPage from './DownloadersPage.vue';
@@ -16,7 +18,13 @@ const activeTab = computed<TabKey>(() => resolveHubTab(route.query.tab, TABS, 'd
 
 function setTab(tab: TabKey): void {
   if (activeTab.value === tab) return;
-  void router.replace({ path: '/downloads', query: tab === 'downloaders' ? {} : { tab } });
+  // replace() 返回 Promise：路由守卫抛错（权限拦截、组件加载失败）会变成
+  // 未处理的 rejection，控制台只报错、界面无反馈。显式 catch 并提示用户。
+  router
+    .replace({ path: '/downloads', query: tab === 'downloaders' ? {} : { tab } })
+    .catch((err: unknown) => {
+      message.error(errMsg(err, '切换下载视图失败'));
+    });
 }
 </script>
 

@@ -8,12 +8,13 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
-import { api, errMsg, mediaApi } from '../api';
+import { ApiError, api, errMsg, mediaApi } from '../api';
 import PageHeader from '../components/PageHeader.vue';
 import type {
   AggregateGroupStats,
   DailyTrafficStatsResponse,
   Downloader,
+  Driver,
   FreeSeedObservability,
   HealthReport,
   JobRunItem,
@@ -40,7 +41,29 @@ const uploadTasks = ref<UploadTask[]>([]);
 const aggregateStats = ref<AggregateGroupStats[]>([]);
 const mediaStats = ref<MediaStats | null>(null);
 const healthReport = ref<HealthReport | null>(null);
+const healthLoading = ref(false);
 const ready = ref<ReadyResponse | null>(null);
+/**
+ * 本轮加载失败的接口名。
+ *
+ * 首页并发拉 10 个接口，任何一个失败都会让对应指标退化为 0/空——若仍
+ * 按「全绿」渲染，等于把「拿不到数据」误报成「系统健康」。所以这里
+ * 收集 rejected 的接口名并在页首渲染降级横幅。
+ */
+const failedChecks = ref<string[]>([]);
+/** 与下面的请求数组一一对应，用于把 rejected 下标翻译成人话。 */
+const REQ_LABELS = [
+  '站点',
+  '下载器',
+  '流量统计',
+  '免费种状态',
+  '调度记录',
+  '刮削任务',
+  '上传任务',
+  '聚合统计',
+  '媒体库统计',
+  '就绪探针',
+] as const;
 
 const JOB_LABELS: Record<string, { label: string; group: string; tone: 'info' | 'ok' | 'warn' }> = {
   fetch_all_sites: { label: '站点拉取', group: 'PT 养号', tone: 'warn' },
@@ -48,7 +71,6 @@ const JOB_LABELS: Record<string, { label: string; group: string; tone: 'info' | 
   drain_task_queue: { label: '推送队列', group: 'PT 养号', tone: 'warn' },
   cross_seed_maintenance: { label: '辅种与空间', group: 'PT 养号', tone: 'warn' },
   aggregate_sync: { label: '网盘聚合', group: '入库流水线', tone: 'info' },
-  scan_media: { label: 'STRM 扫描', group: 'STRM 媒体库', tone: 'ok' },
   cleanup_link_cache: { label: '缓存清理', group: '媒体库基建', tone: 'ok' },
   purge_dav_auth_cache: { label: 'WebDAV 清理', group: '媒体库基建', tone: 'ok' },
 };
@@ -59,7 +81,16 @@ async function fetchReady(): Promise<ReadyResponse | null> {
   return (await resp.json()) as ReadyResponse;
 }
 
-async function loadAll(): Promise<void> {
+/**
+ * 拉取总览所需的轻量指标。
+ *
+ * **不含** `GET /health/library`：那是整库断链/签名/孤儿全量体检（扫盘，
+ * CIFS 上可达数十秒），只应在用户主动点「刷新状态」时跑一次；首屏每次
+ * 打开都跑会让请求长时间挂起并持续占用后端。
+ *
+ * @param trigger 用户手动刷新（点击事件）时传入——此时顺带跑一次健康体检。
+ */
+async function loadAll(trigger?: Event): Promise<void> {
   loading.value = true;
   try {
     const results = await Promise.allSettled([
@@ -72,7 +103,6 @@ async function loadAll(): Promise<void> {
       mediaApi.get<UploadTask[]>('/upload-tasks'),
       mediaApi.get<AggregateGroupStats[]>('/aggregate/stats'),
       mediaApi.get<MediaStats>('/media/stats'),
-      mediaApi.get<HealthReport>('/health/library'),
       fetchReady(),
     ]);
 
@@ -85,10 +115,29 @@ async function loadAll(): Promise<void> {
     if (results[6].status === 'fulfilled') uploadTasks.value = results[6].value;
     if (results[7].status === 'fulfilled') aggregateStats.value = results[7].value;
     if (results[8].status === 'fulfilled') mediaStats.value = results[8].value;
-    if (results[9].status === 'fulfilled') healthReport.value = results[9].value;
-    if (results[10].status === 'fulfilled') ready.value = results[10].value;
+    if (results[9].status === 'fulfilled') ready.value = results[9].value;
+    failedChecks.value = results.flatMap((r, i) =>
+      r.status === 'rejected' ? [REQ_LABELS[i] ?? `接口 ${String(i + 1)}`] : [],
+    );
   } finally {
     loading.value = false;
+  }
+  if (trigger) await loadHealth();
+}
+/**
+ * 主动跑一次整库健康体检（耗时，只在用户手动刷新时触发）。
+ *
+ * 失败时把报告置空并提示——不保留旧报告，避免把上一轮的结果当成本轮状态。
+ */
+async function loadHealth(): Promise<void> {
+  healthLoading.value = true;
+  try {
+    healthReport.value = await mediaApi.get<HealthReport>('/health/library');
+  } catch (exc) {
+    healthReport.value = null;
+    message.error(errMsg(exc, '媒体健康检查失败'));
+  } finally {
+    healthLoading.value = false;
   }
 }
 
@@ -165,12 +214,42 @@ function runSummary(run: JobRunItem): string {
   return run.ok ? '执行完成' : '执行失败';
 }
 
+/**
+ * 触发所有已配置存储源的 STRM 增量扫描。
+ *
+ * 调度中心没有 `scan_media` 这个作业名（`job_registry` 里不存在），旧实现
+ * POST `/scheduler/scan_media/run` 永远触发不了扫描；媒体扫描的真实入口
+ * 是 `POST /api/drivers/{id}/scan`（立即返回 job_id，后台跑，进度用
+ * `/scan-jobs/{id}` 轮询，见 `DriversPage.vue`）。
+ *
+ * 这里遍历「启用且媒体库目录 / 本地目录都已配置」的存储源逐个触发：
+ * - 409 = 该存储源已有扫描在跑，视为已在工作，不报错；
+ * - 其余失败逐条收集，最后统一提示成功 / 失败数量。
+ */
 async function triggerScanAll(): Promise<void> {
   if (scanning.value) return;
   scanning.value = true;
   try {
-    await api.post('/scheduler/scan_media/run');
-    message.success('已触发 STRM 增量扫描');
+    const drivers = await mediaApi.get<Driver[]>('/drivers');
+    const targets = drivers.filter((d) => d.enabled && d.media_cid && d.output_dir);
+    if (targets.length === 0) {
+      message.warning('没有可扫描的存储源，请先在「媒体库 → 存储源」补齐媒体库目录与本地目录');
+      return;
+    }
+    const results = await Promise.allSettled(
+      targets.map((d) => mediaApi.post<{ job_id: string }>(`/drivers/${String(d.id)}/scan`)),
+    );
+    const failed: string[] = [];
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled') return;
+      // 409 = 该存储源已有任务在跑：接管既有任务即可，不算失败
+      if (r.reason instanceof ApiError && r.reason.status === 409) return;
+      const name = targets[i]?.name ?? `存储源 #${String(i + 1)}`;
+      failed.push(`${name}：${errMsg(r.reason)}`);
+    });
+    const started = results.length - failed.length;
+    if (started > 0) message.success(`已触发 ${String(started)} 个存储源的 STRM 增量扫描`);
+    if (failed.length > 0) message.error(`部分存储源触发失败：${failed.join('；')}`);
     void loadAll();
   } catch (exc) {
     message.error(`触发失败：${errMsg(exc)}`);
@@ -208,6 +287,14 @@ function go(path: string): void {
     </PageHeader>
 
     <div class="overview-body">
+      <!-- 0. 降级横幅：任一接口 rejected 时提示「数据不可用」，避免误报全绿 -->
+      <div v-if="failedChecks.length > 0" class="degraded-banner" role="status">
+        <span class="degraded-banner__text">
+          部分数据加载失败：{{ failedChecks.join('、') }} —— 相关指标可能为空或为
+          0，不代表系统状态。
+        </span>
+        <a-button size="small" :loading="loading" @click="loadAll">重试</a-button>
+      </div>
       <!-- 1. 5 阶段入库与播放闭环流条 -->
       <section class="pipeline-card">
         <div class="pipeline-card__head">
@@ -347,16 +434,36 @@ function go(path: string): void {
               <span class="stage-node__title">05 302 / WebDAV</span>
               <span
                 class="status-pill"
-                :class="healthIssueCount > 0 ? 'status-pill--warn' : 'status-pill--ok'"
+                :class="
+                  healthReport === null
+                    ? 'status-pill--neutral'
+                    : healthIssueCount > 0
+                      ? 'status-pill--warn'
+                      : 'status-pill--ok'
+                "
               >
-                {{ healthIssueCount > 0 ? `异常 ${String(healthIssueCount)}` : '健康' }}
+                {{
+                  healthLoading
+                    ? '检查中'
+                    : healthReport === null
+                      ? '未检查'
+                      : healthIssueCount > 0
+                        ? `异常 ${String(healthIssueCount)}`
+                        : '健康'
+                }}
               </span>
             </div>
             <div class="stage-node__metric mono">
               {{ cacheHitRate !== null ? `缓存命中 ${String(cacheHitRate)}%` : '302 直链中转' }}
             </div>
             <div class="stage-node__sub">
-              {{ healthIssueCount > 0 ? '点击前往断链自愈清理' : '零带宽播放底座就绪' }}
+              {{
+                healthReport === null
+                  ? '点「刷新状态」跑一次全库体检'
+                  : healthIssueCount > 0
+                    ? '点击前往断链自愈清理'
+                    : '零带宽播放底座就绪'
+              }}
             </div>
           </button>
         </div>
@@ -499,6 +606,21 @@ function go(path: string): void {
   display: flex;
   flex-direction: column;
   gap: var(--sp-5);
+}
+.degraded-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 8px 12px;
+  border: 1px solid var(--status-amber);
+  border-radius: var(--r-md);
+  background: var(--status-amber-soft);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.degraded-banner__text {
+  line-height: 1.5;
 }
 
 .pipeline-card,
