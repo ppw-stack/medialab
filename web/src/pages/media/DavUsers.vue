@@ -1,6 +1,7 @@
 <template>
-  <div class="page">
+  <div :class="props.embedded ? 'page--embedded' : 'page'">
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="媒体库 · MEDIA"
       title="WebDAV"
       sub="只读共享——把同步下来的媒体库目录暴露给播放器与文件管理器"
@@ -11,6 +12,16 @@
         <a-button size="small" @click="loadAll">刷新</a-button>
       </template>
     </PageHeader>
+
+    <div v-else class="embedded-toolbar">
+      <span class="embedded-toolbar__hint">
+        只读共享——把同步下来的媒体库目录暴露给播放器与文件管理器
+      </span>
+      <div class="embedded-toolbar__actions">
+        <a-tag color="green">只读</a-tag>
+        <a-button @click="loadAll">刷新</a-button>
+      </div>
+    </div>
 
     <!-- 顶部：连接信息 + 根目录配置 -->
     <a-card size="small" class="mb">
@@ -302,6 +313,8 @@ import type {
 import { formatTime } from '../../utils/format';
 import DataTable from '../../components/DataTable.vue';
 import PageHeader from '../../components/PageHeader.vue';
+
+const props = defineProps<{ embedded?: boolean }>();
 
 const activeTab = ref('users');
 

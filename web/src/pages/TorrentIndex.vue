@@ -15,6 +15,8 @@ import { message } from 'ant-design-vue';
 import DataTable from '../components/DataTable.vue';
 import PageHeader from '../components/PageHeader.vue';
 
+const props = defineProps<{ embedded?: boolean }>();
+
 const FREE_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   freeleech_permanent: { label: '永久免费', color: 'cyan' },
   freeleech_timed: { label: '限时免费', color: 'gold' },
@@ -444,6 +446,7 @@ const columns = [
 <template>
   <div>
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="拉取索引 · INDEX"
       title="免费种信号池"
       sub="自动拉取的种子清单（API/HTML），按免费类型筛选"
@@ -459,9 +462,9 @@ const columns = [
       </template>
     </PageHeader>
 
-    <hr class="divider-hairline" style="margin: 0" />
+    <hr v-if="!props.embedded" class="divider-hairline" style="margin: 0" />
 
-    <section class="section">
+    <section :class="props.embedded ? 'index-embedded-sec' : 'section'">
       <div class="label-caps" style="margin-bottom: var(--sp-3)">免费类型分布 · BY TYPE</div>
       <a-row :gutter="[12, 12]">
         <a-col v-for="t in STAT_TILES" :key="t.key" :xs="12" :sm="8" :md="4">
@@ -478,7 +481,7 @@ const columns = [
       </a-row>
     </section>
 
-    <section class="section">
+    <section :class="props.embedded ? 'index-embedded-table' : 'section'">
       <a-alert
         v-if="stats.total === 0 && !loading"
         type="info"
@@ -736,5 +739,13 @@ const columns = [
   margin-bottom: var(--sp-3);
   padding-bottom: var(--sp-3);
   border-bottom: 1px solid var(--border-hairline);
+}
+
+.index-embedded-sec {
+  margin-bottom: var(--sp-5);
+}
+
+.index-embedded-table {
+  padding: 0;
 }
 </style>

@@ -1,6 +1,7 @@
 <template>
-  <div class="page">
+  <div :class="props.embedded ? 'page--embedded' : 'page'">
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="媒体库 · MEDIA"
       title="媒体库"
       sub="STRM 条目——每个媒体条目一个 .strm，指向中转链接"
@@ -18,6 +19,20 @@
         </a-button>
       </template>
     </PageHeader>
+
+    <div v-else class="embedded-toolbar">
+      <a-input
+        v-model:value="keyword"
+        placeholder="搜索文件名 / 路径"
+        allow-clear
+        class="library-search"
+      />
+      <div class="embedded-toolbar__actions">
+        <a-button :disabled="!selectedIds.length" @click="onResign">
+          批量重签 <span v-if="selectedIds.length">({{ selectedIds.length }})</span>
+        </a-button>
+      </div>
+    </div>
 
     <a-card size="small">
       <a-spin :spinning="loadingTabs">
@@ -82,6 +97,8 @@ import type { Driver, MediaItem } from '../../types';
 import { formatBytes } from '../../utils/format';
 import DataTable from '../../components/DataTable.vue';
 import PageHeader from '../../components/PageHeader.vue';
+
+const props = defineProps<{ embedded?: boolean }>();
 
 interface TreeNode {
   key: string;

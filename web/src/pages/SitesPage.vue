@@ -8,6 +8,11 @@ import type { FormInstance } from 'ant-design-vue/es/form';
 import DataTable from '../components/DataTable.vue';
 import PageHeader from '../components/PageHeader.vue';
 
+const props = defineProps<{ embedded?: boolean }>();
+const emit = defineEmits<{ goTrends: [] }>();
+
+const siteQuery = ref('');
+
 //: 规则包站点目录（通用适配器加站时选择；后端 /sites/rules）
 const RULES = ref<SiteRuleInfo[]>([]);
 const selectedRule = ref<string | null>(null);
@@ -314,6 +319,33 @@ async function onToggleEnabled(s: Site, next: boolean) {
   }
 }
 
+const filteredData = computed(() => {
+  const kw = siteQuery.value.trim().toLowerCase();
+  if (!kw) return data.value;
+  return data.value.filter(
+    (s) => s.name.toLowerCase().includes(kw) || (s.domain ?? '').toLowerCase().includes(kw),
+  );
+});
+
+const totalUpload = computed(() =>
+  data.value.reduce((acc, s) => acc + (s.has_data ? s.upload : 0), 0),
+);
+const totalDownload = computed(() =>
+  data.value.reduce((acc, s) => acc + (s.has_data ? s.download : 0), 0),
+);
+const totalRatio = computed(() => {
+  if (totalDownload.value <= 0) return totalUpload.value > 0 ? '∞' : '—';
+  return (totalUpload.value / totalDownload.value).toFixed(2);
+});
+const enabledCount = computed(() => data.value.filter((s) => s.enabled).length);
+const warnCount = computed(
+  () =>
+    data.value.filter((s) => testResults.value[s.id]?.status === 'warn' || s.breaker_open).length,
+);
+const errorCount = computed(
+  () => data.value.filter((s) => testResults.value[s.id]?.status === 'error').length,
+);
+
 const columns = [
   { title: '名称', key: 'name' },
   { title: '域名', key: 'domain' },
@@ -327,7 +359,12 @@ const columns = [
 
 <template>
   <div>
-    <PageHeader eyebrow="站点 · SITES" title="站点适配器" sub="凭据脱敏展示 · 规则包驱动（184 站）">
+    <PageHeader
+      v-if="!props.embedded"
+      eyebrow="站点 · SITES"
+      title="站点适配器"
+      sub="凭据脱敏展示 · 规则包驱动（184 站）"
+    >
       <template #actions>
         <a-space>
           <a-button :loading="testingAll" @click="onTestAll()">全部测连</a-button>
@@ -336,12 +373,79 @@ const columns = [
       </template>
     </PageHeader>
 
-    <hr class="divider-hairline" style="margin: 0" />
+    <hr v-if="!props.embedded" class="divider-hairline" style="margin: 0" />
 
-    <section class="section">
+    <section :class="props.embedded ? 'sites-embedded' : 'section'">
+      <!-- 4 栏编辑部风 KPI 摘要条 -->
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-card__top">
+            <span class="kpi-card__label">总上传量</span>
+          </div>
+          <div class="kpi-card__row">
+            <span class="kpi-card__value">{{ fmtBytes(totalUpload) }}</span>
+            <span class="status-pill status-pill--ok">累计快照</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-card__top">
+            <span class="kpi-card__label">总下载量</span>
+          </div>
+          <div class="kpi-card__row">
+            <span class="kpi-card__value">{{ fmtBytes(totalDownload) }}</span>
+            <span class="status-pill status-pill--neutral">全站汇总</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-card__top">
+            <span class="kpi-card__label">综合分享率</span>
+          </div>
+          <div class="kpi-card__row">
+            <span class="kpi-card__value">{{ totalRatio }}</span>
+            <span
+              class="status-pill"
+              :class="totalRatio === '—' ? 'status-pill--neutral' : 'status-pill--ok'"
+            >
+              {{ totalRatio === '—' ? '暂无数据' : '健康' }}
+            </span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-card__top">
+            <span class="kpi-card__label">站点连通状态</span>
+          </div>
+          <div class="kpi-card__row">
+            <span class="kpi-card__value">{{ enabledCount }} / {{ data.length }}</span>
+            <span v-if="errorCount > 0" class="status-pill status-pill--danger">
+              {{ errorCount }} 不可达
+            </span>
+            <span v-else-if="warnCount > 0" class="status-pill status-pill--warn">
+              {{ warnCount }} 需关注
+            </span>
+            <span v-else class="status-pill status-pill--ok">全部正常</span>
+          </div>
+        </div>
+      </div>
+
       <div class="panel">
+        <div class="sites-toolbar">
+          <a-input-search
+            v-model:value="siteQuery"
+            placeholder="搜索站点名称或域名"
+            allow-clear
+            class="sites-search"
+          />
+          <div class="sites-toolbar__actions">
+            <a-button v-if="props.embedded" @click="emit('goTrends')">查看流量趋势</a-button>
+            <a-button :loading="testingAll" @click="onTestAll()">全部测连与刷新</a-button>
+            <a-button type="primary" @click="onCreate">添加站点</a-button>
+          </div>
+        </div>
         <DataTable
-          :data-source="data"
+          :data-source="filteredData"
           :columns="columns"
           row-key="id"
           :pagination="{ pageSize: 20 }"
@@ -574,6 +678,30 @@ const columns = [
 </template>
 
 <style scoped>
+.sites-embedded {
+  padding: 0;
+}
+
+.sites-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-4);
+}
+
+.sites-search {
+  width: 260px;
+}
+
+.sites-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
 .row-name {
   font-weight: 500;
 }

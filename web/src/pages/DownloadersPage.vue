@@ -15,6 +15,8 @@ import { formatBytes } from '../utils/format';
 import DataTable from '../components/DataTable.vue';
 import PageHeader from '../components/PageHeader.vue';
 
+const props = defineProps<{ embedded?: boolean }>();
+
 const TYPES = [
   { value: 'qbittorrent', label: 'qBittorrent', implemented: true },
   { value: 'transmission', label: 'Transmission', implemented: true },
@@ -374,11 +376,6 @@ function activeTabName(): string {
   return data.value.find((d) => d.id === dlId)?.name ?? '';
 }
 
-/** 选中行的 class（高亮显示当前查看任务的下载器）。 */
-function manageRowClass(record: Downloader): string {
-  return record.id === activeDownloaderId.value ? 'manage-row--active' : '';
-}
-
 const hasSelection = computed(() => selectedRowKeys.value.length > 0);
 
 function onSelectChange(keys: string[]) {
@@ -520,24 +517,12 @@ const taskColumns = [
     customRender: ({ record }: { record: DownloaderTorrent }) => record.save_path ?? '—',
   },
 ];
-
-const manageColumns = [
-  { title: '名称', key: 'name' },
-  { title: '类型', key: 'type', width: 140 },
-  { title: 'URL', key: 'url' },
-  { title: '保存路径', key: 'save_path', width: 200 },
-  { title: '凭据', key: 'password', width: 100 },
-  { title: '默认', key: 'default', width: 60 },
-  { title: '辅种', key: 'cross_seed', width: 60 },
-  { title: '任务数', key: 'torrent_count', width: 90 },
-  { title: '启用', key: 'enabled', width: 60 },
-  { title: '', key: 'action', width: 180 },
-];
 </script>
 
 <template>
   <div>
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="下载器 · DOWNLOADERS"
       title="下载器与任务"
       sub="实例管理 · 实时任务 · qBittorrent / Transmission 已完整适配"
@@ -551,9 +536,18 @@ const manageColumns = [
       </template>
     </PageHeader>
 
-    <hr class="divider-hairline" style="margin: 0" />
+    <hr v-if="!props.embedded" class="divider-hairline" style="margin: 0" />
 
-    <section class="section">
+    <section :class="props.embedded ? 'dl-embedded' : 'section'">
+      <div v-if="props.embedded" class="embedded-toolbar">
+        <span class="embedded-toolbar__hint">
+          点击实例卡片切换下方实时任务列表 · 支持 qBittorrent / Transmission
+        </span>
+        <div class="embedded-toolbar__actions">
+          <a-button type="primary" @click="onCreate">新增下载器</a-button>
+        </div>
+      </div>
+
       <a-alert
         v-if="data.length === 0"
         type="info"
@@ -563,87 +557,69 @@ const manageColumns = [
         style="margin-bottom: var(--sp-3)"
       />
 
-      <div v-if="data.length > 0" class="panel">
-        <!-- 上：下载器管理表格（点行选中 → 下方任务列表切到它） -->
-        <div class="label-caps" style="margin-bottom: var(--sp-2)">下载器实例 · DOWNLOADERS</div>
-        <DataTable
-          :data-source="data"
-          :columns="manageColumns"
-          row-key="id"
-          :pagination="{ pageSize: 20 }"
-          :row-class-name="manageRowClass"
-          @row-click="(record: Downloader) => selectDownloader(record.id)"
+      <!-- 上：横向可选下载器实例切换卡（Stitch Warm Editorial 2.0） -->
+      <div v-if="data.length > 0" class="dl-switcher-grid">
+        <div
+          v-for="record in data"
+          :key="record.id"
+          class="dl-card"
+          :class="{ 'dl-card--active': activeDownloaderId === record.id }"
         >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">
-              <span class="row-name">{{ record.name }}</span>
-            </template>
-            <template v-else-if="column.key === 'type'">
-              <a-space :size="4">
-                <a-tag :color="isImplemented(record.type) ? 'blue' : 'default'">
-                  {{ typeLabel(record.type) }}
-                </a-tag>
-                <a-tag v-if="!isImplemented(record.type)" color="orange">未实现</a-tag>
-              </a-space>
-            </template>
-            <template v-else-if="column.key === 'url'">
-              <span class="mono code">{{ record.url }}</span>
-            </template>
-            <template v-else-if="column.key === 'save_path'">
-              <span v-if="record.save_path" class="mono code">{{ record.save_path }}</span>
-              <span v-else class="dim">—</span>
-            </template>
-            <template v-else-if="column.key === 'password'">
-              <a-tag v-if="record.has_password" color="green">已配置</a-tag>
-              <a-tag v-else>—</a-tag>
-            </template>
-            <template v-else-if="column.key === 'default'">
-              <a-tag v-if="record.is_default" color="purple">★ 默认</a-tag>
-              <span v-else class="dim">—</span>
-            </template>
-            <template v-else-if="column.key === 'cross_seed'">
-              <a-tooltip
-                v-if="record.is_cross_seed"
-                title="标记为辅种下载器（由辅种巡查作业自动扫描并暂停异常种子）"
+          <div class="dl-card__head">
+            <button type="button" class="dl-card__title-btn" @click="selectDownloader(record.id)">
+              <span class="dl-card__name">{{ record.name }}</span>
+              <span v-if="record.is_default" class="status-pill status-pill--danger">默认实例</span>
+              <span v-if="record.is_cross_seed" class="status-pill status-pill--info"
+                >辅种专用</span
               >
-                <a-tag color="cyan">辅种</a-tag>
-              </a-tooltip>
-              <span v-else class="dim">—</span>
-            </template>
-            <template v-else-if="column.key === 'torrent_count'">
               <span
-                v-if="torrentCounts[record.id] !== null && torrentCounts[record.id] !== undefined"
-                class="mono"
+                class="status-pill"
+                :class="record.enabled ? 'status-pill--ok' : 'status-pill--neutral'"
               >
-                {{ torrentCounts[record.id] }}
+                <span class="status-pill__dot" />
+                {{ record.enabled ? '已启用' : '已停用' }}
               </span>
-              <span v-else class="dim" title="下载器不可达或未启用">—</span>
-            </template>
-            <template v-else-if="column.key === 'enabled'">
-              <span v-if="record.enabled" class="status-dot status-dot--ok" />
-              <span v-else class="status-dot status-dot--off" />
-            </template>
-            <template v-else-if="column.key === 'action'">
-              <a-space :size="4">
-                <a-button size="small" type="link" @click.stop="onEdit(record)">编辑</a-button>
-                <a-button
-                  size="small"
-                  type="link"
-                  :loading="testing"
-                  :disabled="!isImplemented(record.type)"
-                  @click.stop="onTest(record)"
-                  >测连</a-button
-                >
-                <a-popconfirm title="确认删除？" @confirm="onDelete(record.id)">
-                  <a-button size="small" type="link" danger @click.stop>删除</a-button>
-                </a-popconfirm>
-              </a-space>
-            </template>
-          </template>
-        </DataTable>
+            </button>
+            <div class="dl-card__actions">
+              <a-button
+                size="small"
+                type="link"
+                :loading="testing"
+                :disabled="!isImplemented(record.type)"
+                @click="onTest(record)"
+              >
+                测连
+              </a-button>
+              <a-button size="small" type="link" @click="onEdit(record)">编辑</a-button>
+              <a-popconfirm title="确认删除？" @confirm="onDelete(record.id)">
+                <a-button size="small" type="link" danger>删除</a-button>
+              </a-popconfirm>
+            </div>
+          </div>
 
+          <button type="button" class="dl-card__body-btn" @click="selectDownloader(record.id)">
+            <div class="dl-card__meta-row">
+              <span class="mono dl-card__type">{{ typeLabel(record.type) }}</span>
+              <span class="mono dl-card__count">
+                任务
+                <strong>
+                  {{
+                    torrentCounts[record.id] !== null && torrentCounts[record.id] !== undefined
+                      ? torrentCounts[record.id]
+                      : '—'
+                  }}
+                </strong>
+              </span>
+              <span v-if="!record.has_password" class="muted">无密码</span>
+            </div>
+            <div class="mono dl-card__url truncate">{{ record.url }}</div>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="data.length > 0" class="panel">
         <!-- 下：选中下载器的实时任务 -->
-        <div class="label-caps" style="margin: var(--sp-4) 0 var(--sp-2)">
+        <div class="label-caps dl-tasks-title">
           实时任务 · TORRENTS
           <span v-if="activeTabName()" class="mono">（{{ activeTabName() }}）</span>
         </div>
@@ -960,16 +936,109 @@ const manageColumns = [
   margin-top: var(--sp-4);
 }
 
-/* 下载器表格：整行可点（切换下方任务列表）+ 选中行高亮 */
-:deep(.ant-table-tbody > tr) {
+.dl-embedded {
+  padding: 0;
+}
+
+.dl-switcher-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+
+.dl-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-md);
+  padding: var(--sp-4);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  transition:
+    border-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+
+.dl-card:hover {
+  border-color: var(--border-strong);
+}
+
+.dl-card--active {
+  border-color: var(--accent-red);
+  box-shadow: 0 0 0 2px var(--accent-red-soft);
+}
+
+.dl-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.dl-card__title-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
   cursor: pointer;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
-:deep(.manage-row--active > td) {
-  background: var(--accent-red-soft) !important;
+.dl-card__name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
-:deep(.manage-row--active > td:first-child) {
-  box-shadow: inset 3px 0 0 var(--accent-red);
+.dl-card__actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.dl-card__body-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dl-card__meta-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.dl-card__type {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+
+.dl-card__count {
+  color: var(--text-primary);
+}
+
+.dl-card__url {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.dl-tasks-title {
+  margin-bottom: var(--sp-3);
 }
 </style>

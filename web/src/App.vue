@@ -3,17 +3,18 @@ import zhCN from 'ant-design-vue/es/locale/zh_CN';
 
 const theme = {
   token: {
-    colorPrimary: '#F25C54',
+    colorPrimary: '#E85046',
     colorText: '#1A1815',
-    colorBgBase: '#FAF8F5',
+    colorBgBase: '#F8F6F1',
     colorBgContainer: '#FFFFFF',
-    colorBorder: '#E8E3DA',
-    colorBorderSecondary: '#E8E3DA',
-    colorTextSecondary: '#6B655A',
-    colorTextTertiary: '#948C7E',
-    colorSuccess: '#16A34A',
-    colorWarning: '#D97706',
-    colorError: '#DC2626',
+    colorBorder: '#E6E0D6',
+    colorBorderSecondary: '#E6E0D6',
+    colorTextSecondary: '#666055',
+    colorTextTertiary: '#91897B',
+    colorSuccess: '#15803D',
+    colorWarning: '#B45309',
+    colorError: '#B91C1C',
+    colorInfo: '#2563EB',
     borderRadius: 8,
     fontFamily:
       '"Inter", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',

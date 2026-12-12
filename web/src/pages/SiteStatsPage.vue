@@ -18,6 +18,8 @@ import {
   type TrafficScope,
 } from '../utils/trafficStats';
 
+const props = defineProps<{ embedded?: boolean }>();
+
 const DAY_OPTIONS = [
   { label: '近 7 天', value: 7 },
   { label: '近 30 天', value: 30 },
@@ -212,6 +214,7 @@ onMounted(() => {
 <template>
   <div class="stats-page">
     <PageHeader
+      v-if="!props.embedded"
       eyebrow="辅种域 · TRAFFIC STATS"
       title="流量趋势"
       sub="按北京时间自然日统计各站点上传与下载量的每日增量和累计变化"
@@ -233,7 +236,27 @@ onMounted(() => {
       </template>
     </PageHeader>
 
-    <div class="stats-body">
+    <div v-else class="embedded-toolbar">
+      <span class="embedded-toolbar__hint">
+        按北京时间自然日统计各站点上传与下载量的每日增量和累计变化
+      </span>
+      <div class="embedded-toolbar__actions">
+        <a-select
+          v-model:value="selectedSiteId"
+          allow-clear
+          placeholder="全部站点"
+          :options="siteFilterOptions"
+          class="stats-site-select"
+        />
+        <a-segmented v-model:value="days" :options="DAY_OPTIONS" />
+        <a-button :loading="loading" @click="loadStats">
+          <template #icon><ReloadOutlined /></template>
+          刷新
+        </a-button>
+      </div>
+    </div>
+
+    <div class="stats-body" :class="{ 'stats-body--embedded': props.embedded }">
       <!-- 汇总指标卡片 -->
       <div class="stats-kpi-grid">
         <div class="stats-kpi-card">
@@ -553,5 +576,9 @@ onMounted(() => {
   .stats-site-select {
     width: 100%;
   }
+}
+
+.stats-body--embedded {
+  padding: 0 !important;
 }
 </style>

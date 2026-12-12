@@ -1,242 +1,150 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { message } from 'ant-design-vue';
 import {
-  CloudServerOutlined,
-  ApiOutlined,
+  AppstoreOutlined,
+  LineChartOutlined,
+  CloudDownloadOutlined,
+  SafetyOutlined,
+  FileImageOutlined,
+  SwapOutlined,
+  ClusterOutlined,
+  PlaySquareOutlined,
+  HddOutlined,
+  ClockCircleOutlined,
   SettingOutlined,
   LogoutOutlined,
   UserOutlined,
-  DatabaseOutlined,
-  SafetyOutlined,
-  FolderOpenOutlined,
-  CloudUploadOutlined,
-  HeartOutlined,
-  UploadOutlined,
-  DatabaseFilled,
   MenuOutlined,
-  FileImageOutlined,
-  ClusterOutlined,
-  ControlOutlined,
-  DashboardOutlined,
-  LineChartOutlined,
 } from '@ant-design/icons-vue';
 import { useAuthStore } from '../stores/auth';
 import { useResponsive } from '../composables/useResponsive';
+import type { ReadyResponse } from '../types';
+import { resolveBreadcrumb } from '../utils/nav';
 
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
 const collapsed = ref(false);
-
+const drawerOpen = ref(false);
 const { isMobile } = useResponsive();
 
 /**
- * 侧栏在手机上的展开态（抽屉）。
+ * 收敛后的扁平分组导航（对齐 `docs/product-blueprint.md` 与 Warm Editorial 2.0 规范）。
  *
- * 桌面端侧栏常驻；手机端改成**覆盖式抽屉**（`collapsedWidth: 0`），
- * 否则 280px 的侧栏会把内容区挤到只剩 95px（375px 视口实测）。
+ * - 顶置：总览工作台（`/`）
+ * - 主分组：PT 养号 / 入库流水线 / 媒体库与基建
+ * - 底置：系统（定时任务 / 系统设置）
+ *
+ * 所有页面一目了然，无需手风琴二级展开；图标统一暖墨灰，仅当前项使用朱砂红。
  */
-const drawerOpen = ref(false);
-
-/**
- * 侧边栏菜单（按 `docs/product-blueprint.md` 的业务流程收敛为四组两级菜单）。
- *
- * 一级 = 业务流程分组：
- * - `pt`       —— PT 养号（资源获取、下载看护与空间自治）
- * - `pipeline` —— 入库流水线（整理刮削 → 上云同步 → 聚合归拢）
- * - `library`  —— 媒体库与基建（STRM 播放、健康监控与存储/WebDAV/签名）
- * - `system`   —— 系统（定时任务与环境变量）
- *
- * 二级 = 各环节叶子页面（所有既有路由 URL 保持不变）。
- *
- * 自动展开行为：当前路由所在的一级组始终展开，其余组可手动收起/展开。
- * 切换路由时自动展开目标组（避免点了二级菜单但一级是收起的）。
- *
- * 媒体库域的「签名密钥」用 /media-settings（避免与 /settings 撞名，
- * 且它是域内配置，不是部署级设置）。
- */
-const menuGroups = [
+const mainGroups = [
   {
     key: 'pt',
     title: 'PT 养号',
-    icon: SafetyOutlined,
     items: [
-      {
-        key: '/sites',
-        icon: CloudServerOutlined,
-        label: '站点',
-        sub: 'NexusPHP 适配',
-        iconColor: 'violet',
-      },
-      {
-        key: '/site-stats',
-        icon: LineChartOutlined,
-        label: '流量趋势',
-        sub: '每日上传下载统计',
-        iconColor: 'blue',
-      },
-      {
-        key: '/torrent-index',
-        icon: DatabaseOutlined,
-        label: '拉取索引',
-        sub: '免费种源',
-        iconColor: 'amber',
-      },
-      {
-        key: '/downloaders',
-        icon: ApiOutlined,
-        label: '下载器与任务',
-        sub: '实例 / 实时任务',
-        iconColor: 'green',
-      },
-      {
-        key: '/cross-seed',
-        icon: SafetyOutlined,
-        label: '辅种统计',
-        sub: '巡检 / 空间 / 孤儿',
-        iconColor: 'gold',
-      },
+      { key: '/sites', icon: LineChartOutlined, label: '站点与趋势' },
+      { key: '/downloads', icon: CloudDownloadOutlined, label: '免费种与下载' },
+      { key: '/cross-seed', icon: SafetyOutlined, label: '辅种与空间' },
     ],
   },
   {
     key: 'pipeline',
     title: '入库流水线',
-    icon: ClusterOutlined,
     items: [
-      {
-        key: '/scrape',
-        icon: FileImageOutlined,
-        label: '整理与刮削',
-        sub: '源目录 → 规范结构 + NFO',
-        iconColor: 'purple',
-      },
-      {
-        key: '/uploads',
-        icon: UploadOutlined,
-        label: '数据同步',
-        sub: '本地 → 网盘双通道',
-        iconColor: 'green',
-      },
-      {
-        key: '/aggregate',
-        icon: ClusterOutlined,
-        label: '网盘聚合',
-        sub: '主盘 + 副盘归拢',
-        iconColor: 'gold',
-      },
+      { key: '/scrape', icon: FileImageOutlined, label: '整理与刮削' },
+      { key: '/uploads', icon: SwapOutlined, label: '上云同步' },
+      { key: '/aggregate', icon: ClusterOutlined, label: '网盘聚合' },
     ],
   },
   {
     key: 'library',
     title: '媒体库与基建',
-    icon: DatabaseFilled,
     items: [
-      {
-        key: '/library',
-        icon: FolderOpenOutlined,
-        label: '媒体库',
-        sub: 'STRM 条目与中转',
-        iconColor: 'blue',
-      },
-      {
-        key: '/health',
-        icon: HeartOutlined,
-        label: '健康监控',
-        sub: '断链检查与自愈',
-        iconColor: 'red',
-      },
-      {
-        key: '/drivers',
-        icon: DatabaseFilled,
-        label: '存储源',
-        sub: '网盘账号',
-        iconColor: 'violet',
-      },
-      {
-        key: '/dav-users',
-        icon: CloudUploadOutlined,
-        label: 'WebDAV',
-        sub: '账号与审计',
-        iconColor: 'cyan',
-      },
-      {
-        key: '/media-settings',
-        icon: SettingOutlined,
-        label: '签名密钥',
-        sub: '中转签名轮换',
-        iconColor: 'pink',
-      },
-    ],
-  },
-  {
-    key: 'system',
-    title: '系统',
-    icon: ControlOutlined,
-    items: [
-      {
-        key: '/scheduler',
-        icon: DashboardOutlined,
-        label: '定时任务',
-        sub: '辅种 / 媒体库 · 启停',
-        iconColor: 'blue',
-      },
-      {
-        key: '/settings',
-        icon: SettingOutlined,
-        label: '设置',
-        sub: '环境变量',
-        iconColor: 'pink',
-      },
+      { key: '/library', icon: PlaySquareOutlined, label: '媒体库与健康' },
+      { key: '/infra', icon: HddOutlined, label: '存储与访问' },
     ],
   },
 ];
 
-/** 全部菜单项（用于「当前页」标题查找）。 */
-const allItems = computed(() => menuGroups.flatMap((g) => g.items));
+const systemItems = [
+  { key: '/scheduler', icon: ClockCircleOutlined, label: '定时任务' },
+  { key: '/settings', icon: SettingOutlined, label: '系统设置' },
+];
 
-const selectedKeys = computed(() => [route.path]);
-const activeMenu = computed(() => allItems.value.find((m) => m.key === route.path));
+const currentPath = computed(() => route.path);
 
-/**
- * 当前路由所属的一级组 key（用于自动展开）。
- * '/' 重定向到 `/sites`，属于 `pt` 组。
- */
-function groupOfPath(path: string): string {
-  const group = menuGroups.find((g) => g.items.some((it) => it.key === path));
-  return group?.key ?? 'pt';
-}
+const breadcrumb = computed(() => resolveBreadcrumb(currentPath.value));
 
-/** 展开的一级组 key 列表。初始展开当前路由所在组。 */
-const openKeys = ref<string[]>([groupOfPath(route.path)]);
-
-/**
- * 路由变化时自动展开目标组。
- *
- * 用 watch 而非 computed：用户手动展开另一组的行为要保留（openKeys 是
- * 可写的 ref），只在路由切换时**追加**目标组到 openKeys，不覆盖用户
- * 已展开的其它组。
- */
-watch(
-  () => route.path,
-  (path) => {
-    const target = groupOfPath(path);
-    if (!openKeys.value.includes(target)) {
-      openKeys.value = [...openKeys.value, target];
-    }
-  },
-);
-
-function onMenuClick({ key }: { key: string }) {
-  void router.push(key);
-  // 手机端点了菜单就收起抽屉（否则新页面被遮罩挡住）
+function navigateTo(path: string) {
+  if (route.path !== path) {
+    void router.push(path);
+  }
   drawerOpen.value = false;
 }
 
+// ---- 全局系统状态胶囊（轮询 /readyz，只读缓存不阻塞后端） ----
+const ready = ref<ReadyResponse | null>(null);
+let readyTimer: number | null = null;
+
+async function loadReady() {
+  try {
+    const resp = await fetch('/readyz');
+    if (resp.ok) {
+      ready.value = (await resp.json()) as ReadyResponse;
+    }
+  } catch {
+    // 探针失败不弹 toast 打扰日常操作，胶囊自动显示「状态未知」
+  }
+}
+
+const degradationEntries = computed(() => {
+  const map = ready.value?.degradations;
+  if (!map || typeof map !== 'object') return [];
+  return Object.entries(map).map(([k, v]) => ({
+    key: k,
+    detail: typeof v === 'string' ? v : JSON.stringify(v),
+  }));
+});
+
+const isDegraded = computed(
+  () =>
+    ready.value !== null && (ready.value.status !== 'ok' || degradationEntries.value.length > 0),
+);
+
+const cacheHitText = computed(() => {
+  const c = ready.value?.cache;
+  if (!c) return '';
+  const total = c.hits + c.misses;
+  if (total === 0) return '';
+  return `缓存命中 ${String(Math.round(c.hit_rate * 100))}%`;
+});
+
+const healthPillLabel = computed(() => {
+  if (!ready.value) return '状态检测中';
+  if (isDegraded.value) {
+    const cnt = degradationEntries.value.length;
+    return cnt > 0 ? `降级告警 · ${String(cnt)} 项` : '系统降级';
+  }
+  return cacheHitText.value ? `系统正常 · ${cacheHitText.value}` : '系统正常';
+});
+
+onMounted(() => {
+  void loadReady();
+  readyTimer = window.setInterval(() => {
+    void loadReady();
+  }, 60_000);
+});
+
+onUnmounted(() => {
+  if (readyTimer !== null) {
+    window.clearInterval(readyTimer);
+    readyTimer = null;
+  }
+});
+
 async function handleLogout() {
-  // 服务端登出失败时**本地登录态照样清理**（store 内部保证），
-  // 这里只是把失败告诉用户——不能静默吞掉。
   const ok = await auth.logout();
   void router.push('/login');
   if (!ok) {
@@ -246,221 +154,504 @@ async function handleLogout() {
 </script>
 
 <template>
-  <a-layout style="min-height: 100vh">
-    <!--
-      侧栏：桌面常驻（280px），手机**完全隐藏**。
-
-      ⚠️ **不能用** Ant Sider 的 `collapsedWidth: 0`——那只是把宽度收成 0，
-      但侧栏自身是 `overflow: visible`，菜单内容（24px）仍会**溢出**到
-      页面左上角（实测「站点适配器」标题被压在下面）。Ant 为此配的
-      `zeroWidthTrigger`（黑色浮标）又会和我自己的 header 汉堡按钮
-      **重复**。
-
-      故手机端直接 `display: none` 侧栏，导航完全交给下方的
-      `<a-drawer>`。
-    -->
+  <a-layout class="shell-layout">
+    <!-- 桌面常驻侧栏（248px，可收起到 64px）；手机端隐藏改走抽屉 -->
     <a-layout-sider
       v-model:collapsed="collapsed"
       collapsible
-      :width="280"
+      :width="248"
+      :collapsed-width="64"
       :class="{ 'layout-sider--mobile-hidden': isMobile }"
     >
-      <div class="brand">
-        <span class="brand__dot" />
-        <template v-if="!collapsed">
-          <span class="brand__name">MediaLab</span>
-          <span class="brand__name-mono">v0.2</span>
-        </template>
-      </div>
-      <a-menu
-        v-model:open-keys="openKeys"
-        mode="inline"
-        :selected-keys="selectedKeys"
-        @click="onMenuClick"
-      >
-        <a-sub-menu v-for="group in menuGroups" :key="group.key">
-          <template #title>
-            <span class="menu-icon menu-icon--group">
-              <component :is="group.icon" />
-            </span>
-            <span v-if="!collapsed" class="menu-group-title">{{ group.title }}</span>
+      <div class="sider-inner">
+        <div class="brand" :class="{ 'brand--collapsed': collapsed }">
+          <span class="brand__dot" />
+          <template v-if="!collapsed">
+            <span class="brand__name">MediaLab</span>
+            <span class="brand__name-mono">v4.0</span>
           </template>
-          <a-menu-item v-for="item in group.items" :key="item.key">
-            <span class="menu-icon" :class="`menu-icon--${item.iconColor}`">
-              <component :is="item.icon" />
-            </span>
-            <span v-if="!collapsed" class="menu-label">
-              <span class="menu-label__name">{{ item.label }}</span>
-              <span class="menu-label__sub">{{ item.sub }}</span>
-            </span>
-          </a-menu-item>
-        </a-sub-menu>
-      </a-menu>
+        </div>
+
+        <nav class="nav-scroll" aria-label="主导航">
+          <!-- 顶置：总览工作台 -->
+          <div class="nav-section nav-section--top">
+            <button
+              type="button"
+              class="nav-item"
+              :class="{ 'nav-item--active': currentPath === '/', 'nav-item--collapsed': collapsed }"
+              :title="collapsed ? '总览工作台' : undefined"
+              @click="navigateTo('/')"
+            >
+              <span class="nav-item__icon"><AppstoreOutlined /></span>
+              <span v-if="!collapsed" class="nav-item__label">总览工作台</span>
+            </button>
+          </div>
+
+          <!-- 业务分组 -->
+          <div v-for="group in mainGroups" :key="group.key" class="nav-section">
+            <div v-if="!collapsed" class="nav-section__title">{{ group.title }}</div>
+            <div v-else class="nav-section__divider" />
+            <button
+              v-for="item in group.items"
+              :key="item.key"
+              type="button"
+              class="nav-item"
+              :class="{
+                'nav-item--active': currentPath === item.key,
+                'nav-item--collapsed': collapsed,
+              }"
+              :title="collapsed ? item.label : undefined"
+              @click="navigateTo(item.key)"
+            >
+              <span class="nav-item__icon"><component :is="item.icon" /></span>
+              <span v-if="!collapsed" class="nav-item__label">{{ item.label }}</span>
+            </button>
+          </div>
+        </nav>
+
+        <!-- 底置：系统 -->
+        <div class="nav-footer">
+          <div v-if="!collapsed" class="nav-section__title">系统</div>
+          <button
+            v-for="item in systemItems"
+            :key="item.key"
+            type="button"
+            class="nav-item"
+            :class="{
+              'nav-item--active': currentPath === item.key,
+              'nav-item--collapsed': collapsed,
+            }"
+            :title="collapsed ? item.label : undefined"
+            @click="navigateTo(item.key)"
+          >
+            <span class="nav-item__icon"><component :is="item.icon" /></span>
+            <span v-if="!collapsed" class="nav-item__label">{{ item.label }}</span>
+          </button>
+        </div>
+      </div>
     </a-layout-sider>
+
     <a-layout>
       <a-layout-header>
-        <!-- 手机端汉堡按钮（侧栏收起时才有入口） -->
-        <a-button
-          v-if="isMobile"
-          type="text"
-          class="header-menu-btn"
-          aria-label="打开菜单"
-          @click="drawerOpen = true"
-        >
-          <MenuOutlined />
-        </a-button>
-        <div class="header-title">
-          <span class="header-title__name">{{ activeMenu?.label ?? '站点' }}</span>
-          <span class="header-title__sub">{{ activeMenu?.sub ?? '' }}</span>
+        <div class="header-left">
+          <a-button
+            v-if="isMobile"
+            type="text"
+            class="header-menu-btn"
+            aria-label="打开菜单"
+            @click="drawerOpen = true"
+          >
+            <MenuOutlined />
+          </a-button>
+          <div class="header-crumb">
+            <template v-if="breadcrumb.group">
+              <span class="header-crumb__group">{{ breadcrumb.group }}</span>
+              <span class="header-crumb__sep">/</span>
+            </template>
+            <span class="header-crumb__current">{{ breadcrumb.label }}</span>
+          </div>
         </div>
-        <a-dropdown :trigger="['click']">
-          <span class="user-chip">
-            <a-avatar :size="28"><UserOutlined style="font-size: 13px" /></a-avatar>
-            <span class="user-chip__name">{{ auth.username }}</span>
-          </span>
-          <template #overlay>
-            <a-menu>
-              <a-menu-item key="logout" @click="handleLogout">
-                <LogoutOutlined />
-                <span>退出登录</span>
-              </a-menu-item>
-            </a-menu>
-          </template>
-        </a-dropdown>
+
+        <div class="header-right">
+          <a-popover placement="bottomRight" trigger="click">
+            <template #content>
+              <div class="health-pop">
+                <div class="health-pop__row">
+                  <span class="muted">数据库</span>
+                  <span class="mono">{{ ready?.database ? '正常' : '异常' }}</span>
+                </div>
+                <div v-if="ready?.cache" class="health-pop__row">
+                  <span class="muted">302 缓存</span>
+                  <span class="mono">
+                    {{ ready.cache.l1_size }} / {{ ready.cache.l1_capacity }} · 命中
+                    {{ Math.round(ready.cache.hit_rate * 100) }}%
+                  </span>
+                </div>
+                <template v-if="degradationEntries.length > 0">
+                  <div class="health-pop__divider" />
+                  <div class="health-pop__warn-title">启动降级明细</div>
+                  <div v-for="d in degradationEntries" :key="d.key" class="health-pop__warn-item">
+                    <span class="mono">{{ d.key }}</span>：{{ d.detail }}
+                  </div>
+                </template>
+              </div>
+            </template>
+            <button type="button" class="health-pill" :class="{ 'health-pill--warn': isDegraded }">
+              <span
+                class="health-pill__dot"
+                :class="{
+                  'health-pill__dot--ok': ready && !isDegraded,
+                  'health-pill__dot--warn': isDegraded,
+                }"
+              />
+              <span class="health-pill__text">{{ healthPillLabel }}</span>
+            </button>
+          </a-popover>
+
+          <a-dropdown :trigger="['click']">
+            <button type="button" class="user-chip">
+              <a-avatar :size="26"><UserOutlined class="user-chip__icon" /></a-avatar>
+              <span v-if="!isMobile" class="user-chip__name">{{ auth.username }}</span>
+            </button>
+            <template #overlay>
+              <a-menu>
+                <a-menu-item key="logout" @click="handleLogout">
+                  <LogoutOutlined />
+                  <span>退出登录</span>
+                </a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </div>
       </a-layout-header>
+
       <a-layout-content>
         <RouterView />
       </a-layout-content>
     </a-layout>
 
-    <!--
-      手机端的**抽屉菜单**。
-
-      侧栏用 `collapsedWidth: 0` 收起来后，菜单内容就不可见了——
-      需要另一处把同样的菜单渲染出来。这里复用同一个 `menuGroups` 数据
-      与 `openKeys` 状态，逻辑不分叉。
-    -->
+    <!-- 手机端抽屉菜单 -->
     <a-drawer
       v-model:open="drawerOpen"
       placement="left"
-      :width="280"
+      :width="248"
       :closable="false"
       :body-style="{ padding: 0, background: 'var(--bg-surface)' }"
       class="mobile-menu-drawer"
     >
-      <div class="brand brand--drawer">
-        <span class="brand__dot" />
-        <span class="brand__name">MediaLab</span>
-        <span class="brand__name-mono">v0.2</span>
+      <div class="sider-inner">
+        <div class="brand brand--drawer">
+          <span class="brand__dot" />
+          <span class="brand__name">MediaLab</span>
+          <span class="brand__name-mono">v4.0</span>
+        </div>
+
+        <nav class="nav-scroll" aria-label="移动端主导航">
+          <div class="nav-section nav-section--top">
+            <button
+              type="button"
+              class="nav-item"
+              :class="{ 'nav-item--active': currentPath === '/' }"
+              @click="navigateTo('/')"
+            >
+              <span class="nav-item__icon"><AppstoreOutlined /></span>
+              <span class="nav-item__label">总览工作台</span>
+            </button>
+          </div>
+          <div v-for="group in mainGroups" :key="group.key" class="nav-section">
+            <div class="nav-section__title">{{ group.title }}</div>
+            <button
+              v-for="item in group.items"
+              :key="item.key"
+              type="button"
+              class="nav-item"
+              :class="{ 'nav-item--active': currentPath === item.key }"
+              @click="navigateTo(item.key)"
+            >
+              <span class="nav-item__icon"><component :is="item.icon" /></span>
+              <span class="nav-item__label">{{ item.label }}</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="nav-footer">
+          <div class="nav-section__title">系统</div>
+          <button
+            v-for="item in systemItems"
+            :key="item.key"
+            type="button"
+            class="nav-item"
+            :class="{ 'nav-item--active': currentPath === item.key }"
+            @click="navigateTo(item.key)"
+          >
+            <span class="nav-item__icon"><component :is="item.icon" /></span>
+            <span class="nav-item__label">{{ item.label }}</span>
+          </button>
+        </div>
       </div>
-      <a-menu
-        v-model:open-keys="openKeys"
-        mode="inline"
-        :selected-keys="selectedKeys"
-        @click="onMenuClick"
-      >
-        <a-sub-menu v-for="group in menuGroups" :key="group.key">
-          <template #title>
-            <span class="menu-icon menu-icon--group">
-              <component :is="group.icon" />
-            </span>
-            <span class="menu-group-title">{{ group.title }}</span>
-          </template>
-          <a-menu-item v-for="item in group.items" :key="item.key">
-            <span class="menu-icon" :class="`menu-icon--${item.iconColor}`">
-              <component :is="item.icon" />
-            </span>
-            <span class="menu-label">
-              <span class="menu-label__name">{{ item.label }}</span>
-              <span class="menu-label__sub">{{ item.sub }}</span>
-            </span>
-          </a-menu-item>
-        </a-sub-menu>
-      </a-menu>
     </a-drawer>
   </a-layout>
 </template>
 
 <style scoped>
-/* 手机端汉堡按钮 */
+.shell-layout {
+  min-height: 100vh;
+}
+
+.sider-inner {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 48px);
+  position: sticky;
+  top: 0;
+}
+
+.brand--collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.brand--drawer {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.nav-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.nav-section {
+  margin-top: 10px;
+}
+
+.nav-section--top {
+  margin-top: 0;
+}
+
+.nav-section__title {
+  padding: 0 var(--sp-3) 2px;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--text-tertiary);
+  letter-spacing: 0.04em;
+}
+
+.nav-section__divider {
+  height: 1px;
+  background: var(--border-hairline);
+  margin: var(--sp-2) var(--sp-2);
+}
+
+.nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px var(--sp-3);
+  margin: 1px 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.nav-item--active {
+  background: var(--bg-active);
+  color: var(--accent-red);
+  font-weight: 600;
+}
+
+.nav-item--active:hover {
+  background: var(--bg-active);
+  color: var(--accent-red);
+}
+
+.nav-item--collapsed {
+  justify-content: center;
+  padding: 10px 0;
+}
+
+.nav-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+.nav-item__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-footer {
+  border-top: 1px solid var(--border-hairline);
+  padding: var(--sp-2) var(--sp-3);
+  flex-shrink: 0;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
 .header-menu-btn {
-  margin-right: var(--sp-1);
   flex: 0 0 auto;
   font-size: 16px;
 }
 
-/*
-  手机端：侧栏**完全隐藏**（导航走抽屉）。
+.header-crumb {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: 13.5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
-  不能靠 Ant 的 `collapsedWidth: 0`——那只是把宽度收成 0，侧栏自身
-  `overflow: visible`，菜单内容仍会溢出到页面左上角。
-*/
+.header-crumb__group {
+  color: var(--text-tertiary);
+}
+
+.header-crumb__sep {
+  color: var(--border-active);
+}
+
+.header-crumb__current {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-shrink: 0;
+}
+
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease);
+}
+
+.health-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.health-pill--warn {
+  background: var(--status-amber-soft);
+  border-color: rgba(180, 83, 9, 0.25);
+  color: var(--status-amber);
+}
+
+.health-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.health-pill__dot--ok {
+  background: var(--status-green);
+}
+
+.health-pill__dot--warn {
+  background: var(--status-amber);
+}
+
+.health-pill__text {
+  white-space: nowrap;
+}
+
+.health-pop {
+  min-width: 240px;
+  max-width: 340px;
+  font-size: var(--text-xs);
+}
+
+.health-pop__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: 3px 0;
+}
+
+.health-pop__divider {
+  height: 1px;
+  background: var(--border-hairline);
+  margin: var(--sp-2) 0;
+}
+
+.health-pop__warn-title {
+  color: var(--status-amber);
+  font-weight: 600;
+  margin-bottom: var(--sp-1);
+}
+
+.health-pop__warn-item {
+  color: var(--text-secondary);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  cursor: pointer;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+
+.user-chip:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.user-chip__icon {
+  font-size: 12px;
+}
+
+.user-chip__name {
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
 .layout-sider--mobile-hidden {
   display: none !important;
 }
 
-/* Ant 的 zeroWidthTrigger 浮标——与 header 汉堡重复，藏掉 */
 :deep(.ant-layout-sider-zero-width-trigger) {
   display: none !important;
 }
 
-/* 抽屉：满高、内容可滚 */
 :deep(.mobile-menu-drawer .ant-drawer-body) {
   padding: 0;
   overflow-y: auto;
 }
 
-/* 抽屉里的品牌条（无底部边框——抽屉自带边界） */
-.brand--drawer {
-  border-bottom: none;
-}
-
-.user-chip {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  cursor: pointer;
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--r-sm);
-  transition: background var(--t-fast) var(--ease);
-}
-.user-chip:hover {
-  background: var(--bg-inset);
-}
-
-.user-chip__name {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.menu-label {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.2;
-  justify-content: center;
-}
-
-.menu-label__name {
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.menu-label__sub {
-  font-size: var(--text-2xs);
-  color: var(--text-tertiary);
-}
-
-.ant-menu-item-selected .menu-label__sub {
-  color: var(--accent-red);
-  opacity: 0.7;
-}
-
-/* 一级菜单组标题 */
-.menu-group-title {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--text-primary);
-  letter-spacing: 0.02em;
+@media (max-width: 767px) {
+  .health-pill {
+    padding: 4px 9px;
+  }
 }
 </style>
