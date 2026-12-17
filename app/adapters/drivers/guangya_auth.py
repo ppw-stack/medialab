@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -55,6 +56,9 @@ WEB_SCOPE = "user"
 POLL_INTERVAL_SEC = 2
 #: 扫码会话超时（秒）
 POLL_TIMEOUT_SEC = 180
+#: 轮询期间允许的连续瞬态网络错误次数（DNS 抖动 / 超时 / 5xx）
+#: 达到此上限才把会话判为终态 ``error``，单次抖动不杀会话。
+POLL_MAX_CONSECUTIVE_TRANSIENT_ERRORS = 5
 
 #: 扫码成功后结果保留时长（秒）
 #:
@@ -78,11 +82,16 @@ class GuangyaAuthError(RuntimeError):
 
     Attributes:
         kind: 错误分类（``rate_limit`` / ``captcha_required`` / ``unknown``）。
+        transient: 是否为瞬态网络/网关错误（如 DNS 抖动、超时、5xx），
+            轮询场景下可容错重试。
     """
 
-    def __init__(self, message: str, *, kind: str = "unknown") -> None:
+    def __init__(
+        self, message: str, *, kind: str = "unknown", transient: bool = False
+    ) -> None:
         super().__init__(message)
         self.kind = kind
+        self.transient = transient
 
 
 @dataclass
@@ -149,6 +158,10 @@ _FINISHED_SESSIONS: dict[str, QRSession] = {}
 _FINISHED_EXPIRY: dict[str, float] = {}
 _SMS_SESSIONS: dict[str, _SmsSession] = {}
 _LOCK = asyncio.Lock()
+#: 扫码轮询协程内复用的 HTTP 客户端（保活连接，避免每 2s 重复 DNS 解析）
+_POLL_HTTP_CLIENT: contextvars.ContextVar[httpx.Client | None] = contextvars.ContextVar(
+    "_POLL_HTTP_CLIENT", default=None
+)
 
 
 def _client_id() -> str:
@@ -219,18 +232,23 @@ def _post(url: str, payload: dict[str, Any], headers: dict[str, str]) -> dict[st
     """POST 一个 JSON 接口，返回解析后的 dict。
 
     Raises:
-        GuangyaAuthError: 网络错误 / 响应不是 JSON。
+        GuangyaAuthError: 网络错误（``transient=True``）/ 响应不是 JSON。
     """
+    client = _POLL_HTTP_CLIENT.get()
     try:
-        response = httpx.post(url, json=payload, headers=headers, timeout=20.0)
+        if client is not None:
+            response = client.post(url, json=payload, headers=headers, timeout=20.0)
+        else:
+            response = httpx.post(url, json=payload, headers=headers, timeout=20.0)
     except httpx.HTTPError as exc:
-        raise GuangyaAuthError(f"请求失败：{exc}") from exc
+        raise GuangyaAuthError(f"请求失败：{exc}", transient=True) from exc
 
     try:
         data = response.json()
     except ValueError as exc:
         raise GuangyaAuthError(
-            f"响应不是 JSON（HTTP {response.status_code}）：{response.text[:200]}"
+            f"响应不是 JSON（HTTP {response.status_code}）：{response.text[:200]}",
+            transient=response.status_code >= 500 or response.status_code == 429,
         ) from exc
     if not isinstance(data, dict):
         raise GuangyaAuthError("响应格式异常")
@@ -327,6 +345,9 @@ async def _run_qr_session(session: QRSession) -> None:
     """后台轮询扫码状态。"""
     elapsed: float = 0.0
     timeout = float(session.expires_in)
+    consecutive_transient_errors = 0
+    client = httpx.Client(timeout=20.0)
+    client_token = _POLL_HTTP_CLIENT.set(client)
     try:
         while elapsed < timeout:
             await asyncio.sleep(POLL_INTERVAL_SEC)
@@ -334,14 +355,25 @@ async def _run_qr_session(session: QRSession) -> None:
             try:
                 payload = await asyncio.to_thread(_poll_token, session)
             except GuangyaAuthError as exc:
+                if exc.transient:
+                    consecutive_transient_errors += 1
+                    if consecutive_transient_errors < POLL_MAX_CONSECUTIVE_TRANSIENT_ERRORS:
+                        logger.warning(
+                            "光鸭扫码轮询瞬态失败（%d/%d），继续重试：%s",
+                            consecutive_transient_errors,
+                            POLL_MAX_CONSECUTIVE_TRANSIENT_ERRORS,
+                            exc,
+                        )
+                        continue
                 session.kind = "error"
                 session.error_kind = _as_error_kind(exc.kind)
                 session.error_msg = str(exc)
                 logger.warning("光鸭扫码轮询失败：%s", exc)
                 return
 
+            consecutive_transient_errors = 0
             error = str(payload.get("error") or "")
-            if error == "authorization_pending":
+            if error in ("authorization_pending", "slow_down"):
                 continue
             if error == "expired_token":
                 session.kind = "expired"
@@ -372,9 +404,17 @@ async def _run_qr_session(session: QRSession) -> None:
     except asyncio.CancelledError:
         raise
     finally:
+        _POLL_HTTP_CLIENT.reset(client_token)
         # 终态（成功 / 过期 / 失败）都要移出活跃表并短暂保留在
         # ``_FINISHED_SESSIONS`` 里，供前端下一次轮询拿到真实状态与错误信息。
-        await _retire_session(session)
+        # 先退役会话再关客户端：关闭失败不能跳过退役，否则前端永远拿不到终态。
+        try:
+            await _retire_session(session)
+        finally:
+            try:
+                await asyncio.to_thread(client.close)
+            except Exception:
+                logger.warning("关闭光鸭轮询 HTTP 客户端失败", exc_info=True)
 
 
 def _poll_token(session: QRSession) -> dict[str, Any]:

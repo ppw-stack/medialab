@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from typing import Any
 
@@ -330,6 +331,195 @@ class TestQrFixes:
         status = await auth_module.get_qr_status(result.session_id)
         assert status is not None
         assert status.kind == "expired"
+
+    async def test_transient_network_errors_retried_until_confirmed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """轮询遇到偶发瞬态错误（如 DNS 抖动）不应终止会话，且成功后重置连续计数。"""
+        poll_seq: list[dict[str, Any] | Exception] = [
+            auth_module.GuangyaAuthError(
+                "请求失败：[Errno -3] Temporary failure in name resolution",
+                transient=True,
+            ),
+            auth_module.GuangyaAuthError("请求失败：timed out", transient=True),
+            {"error": "authorization_pending"},
+            auth_module.GuangyaAuthError("请求失败：DNS jitter again", transient=True),
+            auth_module.GuangyaAuthError("请求失败：DNS jitter 2", transient=True),
+            {
+                "access_token": "AT-RECOVERED",
+                "refresh_token": "RT-RECOVERED",
+                "expires_in": 7200,
+                "sub": "u-ok",
+            },
+        ]
+        idx = 0
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            nonlocal idx
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-TRANSIENT",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            item = poll_seq[idx]
+            idx += 1
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+        monkeypatch.setattr(auth_module, "POLL_MAX_CONSECUTIVE_TRANSIENT_ERRORS", 3)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "confirmed"
+        assert status.credential is not None
+        assert status.credential["access_token"] == "AT-RECOVERED"
+        assert idx == len(poll_seq)
+
+    async def test_consecutive_transient_errors_reach_limit_marks_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """连续瞬态错误达到上限后应判终态 error，避免会话一直空转。"""
+        poll_count = 0
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            nonlocal poll_count
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-FAIL-LIMIT",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            poll_count += 1
+            raise auth_module.GuangyaAuthError(
+                "请求失败：[Errno -3] Temporary failure in name resolution",
+                transient=True,
+            )
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+        monkeypatch.setattr(auth_module, "POLL_MAX_CONSECUTIVE_TRANSIENT_ERRORS", 3)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        assert poll_count == 3
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "error"
+        assert status.error_msg is not None
+        assert "Temporary failure in name resolution" in status.error_msg
+
+    async def test_non_transient_auth_error_fails_immediately(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """非瞬态异常不重试，立刻置为 error。"""
+        poll_count = 0
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            nonlocal poll_count
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-NON-TRANSIENT",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            poll_count += 1
+            raise auth_module.GuangyaAuthError("响应格式异常", transient=False)
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+        monkeypatch.setattr(auth_module, "POLL_MAX_CONSECUTIVE_TRANSIENT_ERRORS", 5)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        assert poll_count == 1
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "error"
+        assert status.error_msg == "响应格式异常"
+
+    async def test_close_failure_still_retires_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """客户端关闭异常不能跳过会话退役，否则前端永远拿不到终态。"""
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-CLOSE-FAIL",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            return {
+                "access_token": secrets.token_urlsafe(16),
+                "refresh_token": secrets.token_urlsafe(16),
+                "expires_in": 7200,
+                "sub": "u-close",
+            }
+
+        class _CloseFailingClient:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            def close(self) -> None:
+                raise RuntimeError("close failed")
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+        monkeypatch.setattr(auth_module.httpx, "Client", _CloseFailingClient)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        assert result.session_id not in auth_module._SESSIONS
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "confirmed"
+
+    def test_post_marks_network_and_5xx_as_transient(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """_post 遇到 httpx.HTTPError 和 5xx 非 JSON 响应应标记 transient=True，4xx 非 JSON 标记 False。"""
+        import httpx
+
+        def _raise_connect(*args: Any, **kwargs: Any) -> Any:
+            raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution")
+
+        monkeypatch.setattr(httpx, "post", _raise_connect)
+        with pytest.raises(auth_module.GuangyaAuthError) as exc_net:
+            auth_module._post("https://account.test/v1/auth/token", {}, {})
+        assert exc_net.value.transient is True
+
+        req = httpx.Request("POST", "https://account.test/v1/auth/token")
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *a, **kw: httpx.Response(502, text="Bad Gateway", request=req),
+        )
+        with pytest.raises(auth_module.GuangyaAuthError) as exc_502:
+            auth_module._post("https://account.test/v1/auth/token", {}, {})
+        assert exc_502.value.transient is True
+
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *a, **kw: httpx.Response(400, text="Bad Request", request=req),
+        )
+        with pytest.raises(auth_module.GuangyaAuthError) as exc_400:
+            auth_module._post("https://account.test/v1/auth/token", {}, {})
+        assert exc_400.value.transient is False
 
 
 class TestSmsAuth:
