@@ -170,3 +170,260 @@ class TestErrorMapping:
     def test_maps_unknown(self) -> None:
         kind, _ = auth_module._map_error({"code": 101, "msg": "内部错误"})
         assert kind == "unknown"
+
+    def test_maps_guangya_error_code_and_description(self) -> None:
+        kind, msg = auth_module._map_error(
+            {
+                "error": "aborted",
+                "error_code": 10,
+                "error_description": "Your operation is too frequent, please try again later",
+            }
+        )
+        assert kind == "rate_limit"
+        assert "10" in msg
+        assert "too frequent" in msg
+
+
+class TestQrFixes:
+    async def test_client_mode_uses_mac_client_id_header(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """客户端模式下 X-Client-Id 请求头必须与 body 的 CLIENT_ID_MAC 一致。"""
+        from app.adapters.drivers.guangya_credential import CLIENT_ID_MAC
+
+        seen_headers: list[dict[str, str]] = []
+
+        def _post(url: str, payload: dict, headers: dict[str, str]) -> dict[str, Any]:
+            seen_headers.append(dict(headers))
+            if url.endswith("/device/code"):
+                assert payload["client_id"] == CLIENT_ID_MAC
+                return {
+                    "device_code": "DC-MAC",
+                    "user_code": "UC-MAC",
+                    "expires_in": 120,
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            assert payload["client_id"] == CLIENT_ID_MAC
+            return {
+                "access_token": "AT-MAC",
+                "refresh_token": "RT-MAC",
+                "expires_in": 7200,
+            }
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+
+        result = await auth_module.start_qr_session(client_mode=True)
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        assert len(seen_headers) == 2
+        assert all(h["X-Client-Id"] == CLIENT_ID_MAC for h in seen_headers)
+
+    async def test_error_survives_retirement(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """扫码轮询出错后，终态应短暂保留供前端读到真实错误（不再 404）。"""
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-ERR",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            return {
+                "error": "access_denied",
+                "error_code": 403,
+                "error_description": "User denied authorization",
+            }
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "error"
+        assert status.error_kind == "unknown"
+        assert status.error_msg is not None
+        assert "User denied authorization" in status.error_msg
+
+    async def test_expired_token_marks_expired_and_survives(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """服务端返回 expired_token 时标记为 expired 并保留结果。"""
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-EXP",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            return {"error": "expired_token", "error_description": "Device code expired"}
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "expired"
+
+    async def test_poll_timeout_marks_expired_and_survives(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """轮询超过 expires_in 自然超时时应标记 expired 并保留给前端读取。"""
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-TO",
+                    "expires_in": 1,
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            return {"error": "authorization_pending"}
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.6)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "expired"
+
+
+class TestSmsAuth:
+    async def test_send_then_verify_reuses_verification_id_and_device_id(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """短信登录：verify 阶段不得重复发短信，且必须复用同一次 device_id 与 verification_id。"""
+        import sys
+        import types
+
+        events: list[tuple[str, Any]] = []
+
+        class _FakeClient:
+            def __init__(self, device_id: str | None = None) -> None:
+                self.device_id = device_id or "fixed-dev-001"
+                events.append(("init_client", self.device_id))
+
+            def login_sms_init(self, phone: str) -> dict[str, Any]:
+                events.append(("sms_init", phone))
+                return {"captcha_token": "cap-tok-1"}
+
+            def login_sms_send(self, phone: str, captcha_token: str) -> dict[str, Any]:
+                events.append(("sms_send", (phone, captcha_token)))
+                return {"verification_id": "ver-id-999"}
+
+            def login_sms_verify(self, verification_id: str, code: str) -> dict[str, Any]:
+                events.append(("sms_verify", (verification_id, code)))
+                if code != "123456":
+                    return {"error": "invalid_code", "error_description": "验证码错误"}
+                return {"verification_token": "ver-tok-777"}
+
+            def login_sms_signin(
+                self, code: str, verification_token: str, phone: str, captcha_token: str
+            ) -> dict[str, Any]:
+                events.append(("sms_signin", (code, verification_token, phone, captcha_token)))
+                return {
+                    "access_token": "AT-SMS",
+                    "refresh_token": "RT-SMS",
+                    "expires_in": 7200,
+                    "sub": "u-sms",
+                }
+
+            def close(self) -> None:
+                pass
+
+        fake_mod = types.ModuleType("guangyaclient")
+        fake_mod.GuangyaClient = _FakeClient  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "guangyaclient", fake_mod)
+
+        sent = await auth_module.send_sms_code("+86 13800138000")
+        assert sent.captcha_token == "cap-tok-1"
+        assert sent.captcha_url == ""
+
+        # 验证码输错：报错但不销毁会话，允许重试
+        with pytest.raises(auth_module.GuangyaAuthError, match="验证码错误"):
+            await auth_module.verify_sms_code("+86 13800138000", "000000", "cap-tok-1")
+
+        # 重试正确验证码：成功且只发过一次短信
+        cred = await auth_module.verify_sms_code("+86 13800138000", "123456", "cap-tok-1")
+        assert cred["access_token"] == "AT-SMS"
+        assert cred["refresh_token"] == "RT-SMS"
+        assert cred["device_id"] == "fixed-dev-001"
+
+        send_calls = [e for e in events if e[0] == "sms_send"]
+        assert len(send_calls) == 1
+        client_devices = [e[1] for e in events if e[0] == "init_client"]
+        assert client_devices == ["fixed-dev-001", "fixed-dev-001", "fixed-dev-001"]
+
+        # 成功后会话已消费，二次调用应提示过期
+        with pytest.raises(auth_module.GuangyaAuthError, match="已过期"):
+            await auth_module.verify_sms_code("+86 13800138000", "123456", "cap-tok-1")
+
+    async def test_send_sms_returns_captcha_url_without_raising(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """服务端要求人机验证时返回 captcha_url，不再抛 502。"""
+        import sys
+        import types
+
+        class _FakeClient:
+            def __init__(self, device_id: str | None = None) -> None:
+                self.device_id = device_id or "dev-cap"
+
+            def login_sms_init(self, phone: str) -> dict[str, Any]:
+                return {"url": "https://account.guangyapan.com/captcha?id=1"}
+
+            def close(self) -> None:
+                pass
+
+        fake_mod = types.ModuleType("guangyaclient")
+        fake_mod.GuangyaClient = _FakeClient  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "guangyaclient", fake_mod)
+
+        res = await auth_module.send_sms_code("+86 13800138000")
+        assert res.captcha_url == "https://account.guangyapan.com/captcha?id=1"
+        assert res.captcha_token == ""
+
+    async def test_send_sms_surfaces_upstream_rate_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """上游返回频控错误时透传 error_description。"""
+        import sys
+        import types
+
+        class _FakeClient:
+            def __init__(self, device_id: str | None = None) -> None:
+                self.device_id = device_id or "dev-rl"
+
+            def login_sms_init(self, phone: str) -> dict[str, Any]:
+                return {
+                    "error": "aborted",
+                    "error_code": 10,
+                    "error_description": "Your operation is too frequent, please try again later",
+                }
+
+            def close(self) -> None:
+                pass
+
+        fake_mod = types.ModuleType("guangyaclient")
+        fake_mod.GuangyaClient = _FakeClient  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "guangyaclient", fake_mod)
+
+        with pytest.raises(auth_module.GuangyaAuthError) as exc:
+            await auth_module.send_sms_code("+86 13800138000")
+        assert exc.value.kind == "rate_limit"
+        assert "too frequent" in str(exc.value)

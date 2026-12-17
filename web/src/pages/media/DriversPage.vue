@@ -470,8 +470,8 @@
     <a-modal
       v-model:open="qrOpen"
       :title="`光鸭盘 扫码登录${qrMode === 'client' ? '（客户端身份）' : ''}`"
-      :footer="null"
       :width="360"
+      @cancel="closeQr"
     >
       <div v-if="qrImageSrc" class="qr-box">
         <img :src="qrImageSrc" alt="扫码登录" />
@@ -1272,6 +1272,12 @@ async function refreshQr(): Promise<void> {
   await startQrSession(driver, qrMode.value);
 }
 
+/** 关闭扫码弹窗时停止后台轮询，避免组件存活期间继续无效请求。 */
+function closeQr(): void {
+  stopPolling();
+  qrOpen.value = false;
+}
+
 function startPolling(): void {
   stopPolling();
   pollTimer = window.setInterval(async () => {
@@ -1281,8 +1287,12 @@ function startPolling(): void {
         `/drivers/${String(qrDriverId.value)}/qr/status?session_id=${encodeURIComponent(qrSessionId.value)}`,
       );
       qrKind.value = res.kind;
-      if (res.error_kind) {
-        qrError.value = res.error_msg ?? res.error_kind;
+      if (res.kind === 'expired') {
+        stopPolling();
+        return;
+      }
+      if (res.kind === 'error' || res.error_kind) {
+        qrError.value = (res.error_msg ?? '') || (res.error_kind ?? '') || '扫码登录失败';
         stopPolling();
         return;
       }
