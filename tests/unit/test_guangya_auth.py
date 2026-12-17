@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -136,6 +137,34 @@ class TestPolling:
 
     async def test_unknown_session_returns_none(self) -> None:
         assert await auth_module.get_qr_status("nope") is None
+
+    async def test_stale_finished_sessions_pruned_on_retire(self) -> None:
+        """终态会话过期后应在新会话结束时一并清理，避免无界增长。"""
+        old = auth_module.QRSession(
+            session_id="old",
+            device_id="dev-1",
+            device_code="dc-old",
+            qr_image_b64="",
+            kind="expired",
+        )
+        await auth_module._retire_session(old)
+        async with auth_module._LOCK:
+            auth_module._FINISHED_EXPIRY[old.session_id] = time.monotonic() - 1
+
+        fresh = auth_module.QRSession(
+            session_id="fresh",
+            device_id="dev-2",
+            device_code="dc-fresh",
+            qr_image_b64="",
+            kind="expired",
+        )
+        await auth_module._retire_session(fresh)
+
+        async with auth_module._LOCK:
+            assert old.session_id not in auth_module._FINISHED_SESSIONS
+            assert old.session_id not in auth_module._FINISHED_EXPIRY
+            assert fresh.session_id in auth_module._FINISHED_SESSIONS
+            assert fresh.session_id in auth_module._FINISHED_EXPIRY
 
 
 def _post_confirmed(url: str, payload: dict, headers: dict) -> dict[str, Any]:
@@ -372,6 +401,50 @@ class TestSmsAuth:
         # 成功后会话已消费，二次调用应提示过期
         with pytest.raises(auth_module.GuangyaAuthError, match="已过期"):
             await auth_module.verify_sms_code("+86 13800138000", "123456", "cap-tok-1")
+
+    async def test_sms_session_destroyed_after_max_failed_attempts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """同一短信会话失败达到上限后销毁，后续校验不再打上游，要求重新发送验证码。"""
+        import sys
+        import types
+
+        verify_calls: list[str] = []
+
+        class _FakeClient:
+            def __init__(self, device_id: str | None = None) -> None:
+                self.device_id = device_id or "fixed-dev-002"
+
+            def login_sms_init(self, phone: str) -> dict[str, Any]:
+                return {"captcha_token": "cap-fail"}
+
+            def login_sms_send(self, phone: str, captcha_token: str) -> dict[str, Any]:
+                return {"verification_id": "ver-fail"}
+
+            def login_sms_verify(self, verification_id: str, code: str) -> dict[str, Any]:
+                verify_calls.append(code)
+                return {"error": "invalid_code", "error_description": "验证码错误"}
+
+            def close(self) -> None:
+                pass
+
+        fake_mod = types.ModuleType("guangyaclient")
+        fake_mod.GuangyaClient = _FakeClient  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "guangyaclient", fake_mod)
+
+        sent = await auth_module.send_sms_code("+86 13800138000")
+
+        for _ in range(auth_module.SMS_MAX_FAILED_ATTEMPTS):
+            with pytest.raises(auth_module.GuangyaAuthError, match="验证码错误"):
+                await auth_module.verify_sms_code("+86 13800138000", "000000", sent.captcha_token)
+
+        assert len(verify_calls) == auth_module.SMS_MAX_FAILED_ATTEMPTS
+        async with auth_module._LOCK:
+            assert sent.captcha_token not in auth_module._SMS_SESSIONS
+
+        with pytest.raises(auth_module.GuangyaAuthError, match="重新发送验证码"):
+            await auth_module.verify_sms_code("+86 13800138000", "123456", sent.captcha_token)
+        assert len(verify_calls) == auth_module.SMS_MAX_FAILED_ATTEMPTS
 
     async def test_send_sms_returns_captcha_url_without_raising(
         self, monkeypatch: pytest.MonkeyPatch

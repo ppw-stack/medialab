@@ -66,6 +66,9 @@ RESULT_TTL_SEC = 120
 #: 供第二步校验复用（绝不在校验阶段重复调用 ``login_sms_send``）。
 SMS_SESSION_TTL_SEC = 600
 
+#: 同一短信会话允许的失败校验次数上限（达到后销毁会话，要求重新发送验证码）。
+SMS_MAX_FAILED_ATTEMPTS = 5
+
 QRSessionKind = Literal["waiting", "scanned", "confirmed", "expired", "error"]
 QRErrorKind = Literal["rate_limit", "captcha_required", "unknown"]
 
@@ -115,6 +118,8 @@ class _SmsSession:
     verification_id: str
     device_id: str
     expires_at: float
+    #: 当前会话累计的校验失败次数（达到 :data:`SMS_MAX_FAILED_ATTEMPTS` 即销毁）
+    failed_attempts: int = 0
 
 
 @dataclass
@@ -429,10 +434,17 @@ async def _retire_session(session: QRSession) -> None:
     也会把真实失败原因吞掉。
     """
     async with _LOCK:
+        now = time.monotonic()
+        # 清理已过保留期的终态会话：前端拿到终态后不再轮询，惰性删除
+        # 永远等不到下一个查询，长期运行会无界增长。
+        stale = [k for k, exp in _FINISHED_EXPIRY.items() if now > exp]
+        for k in stale:
+            _FINISHED_SESSIONS.pop(k, None)
+            _FINISHED_EXPIRY.pop(k, None)
         _SESSIONS.pop(session.session_id, None)
         if session.kind in ("confirmed", "expired", "error"):
             _FINISHED_SESSIONS[session.session_id] = session
-            _FINISHED_EXPIRY[session.session_id] = time.monotonic() + RESULT_TTL_SEC
+            _FINISHED_EXPIRY[session.session_id] = now + RESULT_TTL_SEC
 
 
 # -- 短信登录 --
@@ -453,6 +465,17 @@ def _prune_expired_sms_sessions(now: float) -> None:
     expired = [k for k, s in _SMS_SESSIONS.items() if now > s.expires_at]
     for k in expired:
         _SMS_SESSIONS.pop(k, None)
+
+
+async def _record_sms_failure(captcha_token: str) -> None:
+    """累计一次短信校验失败；达到上限后销毁会话，要求重新发送验证码。"""
+    async with _LOCK:
+        session = _SMS_SESSIONS.get(captcha_token)
+        if session is None:
+            return
+        session.failed_attempts += 1
+        if session.failed_attempts >= SMS_MAX_FAILED_ATTEMPTS:
+            _SMS_SESSIONS.pop(captcha_token, None)
 
 
 async def send_sms_code(phone_number: str) -> SmsInitResult:
@@ -572,8 +595,10 @@ async def verify_sms_code(
             kind, msg = _map_error(signed)
             raise GuangyaAuthError(f"登录失败：{msg}", kind=kind)
     except GuangyaAuthError:
+        await _record_sms_failure(captcha_token)
         raise
     except Exception as exc:
+        await _record_sms_failure(captcha_token)
         raise GuangyaAuthError(f"登录失败：{exc}") from exc
     finally:
         await asyncio.to_thread(client.close)
