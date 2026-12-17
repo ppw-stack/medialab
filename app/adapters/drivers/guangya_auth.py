@@ -405,10 +405,16 @@ async def _run_qr_session(session: QRSession) -> None:
         raise
     finally:
         _POLL_HTTP_CLIENT.reset(client_token)
-        await asyncio.to_thread(client.close)
         # 终态（成功 / 过期 / 失败）都要移出活跃表并短暂保留在
         # ``_FINISHED_SESSIONS`` 里，供前端下一次轮询拿到真实状态与错误信息。
-        await _retire_session(session)
+        # 先退役会话再关客户端：关闭失败不能跳过退役，否则前端永远拿不到终态。
+        try:
+            await _retire_session(session)
+        finally:
+            try:
+                await asyncio.to_thread(client.close)
+            except Exception:
+                logger.warning("关闭光鸭轮询 HTTP 客户端失败", exc_info=True)
 
 
 def _poll_token(session: QRSession) -> dict[str, Any]:

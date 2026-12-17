@@ -448,6 +448,45 @@ class TestQrFixes:
         assert status.kind == "error"
         assert status.error_msg == "响应格式异常"
 
+    async def test_close_failure_still_retires_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """客户端关闭异常不能跳过会话退役，否则前端永远拿不到终态。"""
+
+        def _post(url: str, payload: dict, headers: dict) -> dict[str, Any]:
+            if url.endswith("/device/code"):
+                return {
+                    "device_code": "DC-CLOSE-FAIL",
+                    "verification_uri_complete": "https://account.test/v",
+                }
+            return {
+                "access_token": "AT-CLOSE-FAIL",
+                "refresh_token": "RT-CLOSE-FAIL",
+                "expires_in": 7200,
+                "sub": "u-close",
+            }
+
+        class _CloseFailingClient:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            def close(self) -> None:
+                raise RuntimeError("close failed")
+
+        monkeypatch.setattr(auth_module, "_post", _post)
+        monkeypatch.setattr(auth_module, "POLL_INTERVAL_SEC", 0.01)
+        monkeypatch.setattr(auth_module.httpx, "Client", _CloseFailingClient)
+
+        result = await auth_module.start_qr_session()
+        session = await auth_module._get_session(result.session_id)
+        assert session is not None and session.task is not None
+        await session.task
+
+        assert result.session_id not in auth_module._SESSIONS
+        status = await auth_module.get_qr_status(result.session_id)
+        assert status is not None
+        assert status.kind == "confirmed"
+
     def test_post_marks_network_and_5xx_as_transient(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
