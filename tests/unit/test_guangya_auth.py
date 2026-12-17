@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from typing import Any
 
@@ -460,8 +461,8 @@ class TestQrFixes:
                     "verification_uri_complete": "https://account.test/v",
                 }
             return {
-                "access_token": "AT-CLOSE-FAIL",
-                "refresh_token": "RT-CLOSE-FAIL",
+                "access_token": secrets.token_urlsafe(16),
+                "refresh_token": secrets.token_urlsafe(16),
                 "expires_in": 7200,
                 "sub": "u-close",
             }
