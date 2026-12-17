@@ -470,8 +470,8 @@
     <a-modal
       v-model:open="qrOpen"
       :title="`光鸭盘 扫码登录${qrMode === 'client' ? '（客户端身份）' : ''}`"
-      :footer="null"
       :width="360"
+      @cancel="closeQr"
     >
       <div v-if="qrImageSrc" class="qr-box">
         <img :src="qrImageSrc" alt="扫码登录" />
@@ -531,6 +531,7 @@ import type {
 } from '../../types';
 import { formatBytes, formatTime } from '../../utils/format';
 import { newestFirst } from '../../utils/logs';
+import { evaluateQrStatus } from '../../utils/qrPolling';
 import DataTable from '../../components/DataTable.vue';
 import DirBrowser from '../../components/DirBrowser.vue';
 import PageHeader from '../../components/PageHeader.vue';
@@ -1272,6 +1273,12 @@ async function refreshQr(): Promise<void> {
   await startQrSession(driver, qrMode.value);
 }
 
+/** 关闭扫码弹窗时停止后台轮询，避免组件存活期间继续无效请求。 */
+function closeQr(): void {
+  stopPolling();
+  qrOpen.value = false;
+}
+
 function startPolling(): void {
   stopPolling();
   pollTimer = window.setInterval(async () => {
@@ -1280,15 +1287,15 @@ function startPolling(): void {
       const res = await api.get<QrStatusResult>(
         `/drivers/${String(qrDriverId.value)}/qr/status?session_id=${encodeURIComponent(qrSessionId.value)}`,
       );
-      qrKind.value = res.kind;
-      if (res.error_kind) {
-        qrError.value = res.error_msg ?? res.error_kind;
-        stopPolling();
+      const outcome = evaluateQrStatus(res);
+      qrKind.value = outcome.kind;
+      if (outcome.action === 'continue') return;
+      stopPolling();
+      if (outcome.action === 'error') {
+        qrError.value = outcome.error;
         return;
       }
-      if (res.confirmed) {
-        stopPolling();
-        qrKind.value = 'confirmed';
+      if (outcome.action === 'confirmed') {
         message.success('扫码登录成功');
         // 凭据换了 → 本地旧状态作废（理由同 onVerifySms）
         // qrDriverId 已被本回调开头的守卫收窄为 number
