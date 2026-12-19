@@ -733,6 +733,121 @@ class TestScanLockWindow:
         assert len(list(tmp_path.rglob("*.strm"))) == 1
 
 
+class TestAttachmentBackpressure:
+    """附件窗口背压与 ``await db.commit()`` 的竞态回归（2026-12-19 prod 事故）。
+
+    事故机制：``attachment_tasks`` 达到 ``ATTACHMENT_WINDOW`` 后先
+    ``await db.commit()`` 释放写锁，再 ``await asyncio.wait(attachment_tasks, ...)``。
+    当扫描大量已存在附件（``unchanged`` 快速路径）时，在 ``await db.commit()``
+    让出事件循环期间，所有在途附件任务可能已全部完成并经由 ``done_callback``
+    清空 ``attachment_tasks``——紧接着 ``asyncio.wait(set())`` 抛
+    ``ValueError: Set of Tasks/Futures is empty.``。
+    """
+
+    async def test_attachment_tasks_drained_during_commit_does_not_raise(
+        self,
+        db_session,
+        settings,
+        driver_row,
+        fake_driver,
+        tmp_path,
+        http_mock,
+        monkeypatch,
+    ):
+        """commit 期间在途附件全部清空时，扫描不能抛 ValueError。"""
+        driver_row.output_dir = str(tmp_path)
+        await db_session.commit()
+
+        window = 4
+        monkeypatch.setattr("app.services.media.ATTACHMENT_WINDOW", window)
+
+        for i in range(window + 2):
+            name = f"poster_{i}.jpg"
+            (tmp_path / name).write_bytes(b"JPEG")
+            fake_driver.add_file(
+                f"pc{i}", name, path=f"/影视/{name}", size=4
+            )
+
+        # mock 为即时返回，并在 commit 期间让出若干 tick，确保所有在途附件
+        # 及其 done_callback 在 commit 返回前已执行完毕、清空集合。
+        async def _fast_sync(*_args, **_kwargs):
+            return media_mod.attachments.AttachmentResult(
+                media_mod.attachments.UNCHANGED
+            )
+
+        monkeypatch.setattr(
+            "app.services.attachments.sync_attachment", _fast_sync
+        )
+
+        orig_commit = db_session.commit
+
+        async def _yielding_commit():
+            await orig_commit()
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+        monkeypatch.setattr(db_session, "commit", _yielding_commit)
+
+        async with http_mock(b"JPEG") as http:
+            stats = await scan_driver(
+                db_session, settings, driver_row, http_client=http
+            )
+
+        assert stats.attachment_unchanged == window + 2
+        assert stats.attachment_failed == 0
+
+    async def test_attachment_backpressure_still_bounds_inflight_when_slow(
+        self,
+        db_session,
+        settings,
+        driver_row,
+        fake_driver,
+        tmp_path,
+        http_mock,
+        monkeypatch,
+    ):
+        """附件较慢、commit 后窗口仍满时，背压仍会等待至少一个完成再继续。"""
+        driver_row.output_dir = str(tmp_path)
+        await db_session.commit()
+
+        window = 3
+        monkeypatch.setattr("app.services.media.ATTACHMENT_WINDOW", window)
+        monkeypatch.setattr("app.services.media.ATTACHMENT_CONCURRENCY", window)
+
+        total = window * 2 + 1
+        for i in range(total):
+            fake_driver.add_file(
+                f"pc{i}", f"poster_{i}.jpg", path=f"/影视/poster_{i}.jpg", size=4
+            )
+
+        in_flight = 0
+        max_in_flight = 0
+
+        async def _slow_sync(*_args, **_kwargs):
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                await asyncio.sleep(0.02)
+            finally:
+                in_flight -= 1
+            return media_mod.attachments.AttachmentResult(
+                media_mod.attachments.SYNCED
+            )
+
+        monkeypatch.setattr(
+            "app.services.attachments.sync_attachment", _slow_sync
+        )
+
+        async with http_mock(b"JPEG") as http:
+            stats = await scan_driver(
+                db_session, settings, driver_row, http_client=http
+            )
+
+        assert stats.attachment_synced == total
+        assert max_in_flight <= window
+
+
 class TestConfigValidation:
     async def test_missing_cid_raises(self, db_session, settings, driver_row, tmp_path):
         from app.services.media import MediaServiceError

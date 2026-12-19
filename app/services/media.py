@@ -799,10 +799,15 @@ async def scan_driver(
                     # 重试（几分钟），绝不能让它发生在持有写锁的事务里
                     # （2026-11-12 prod 事故根因之一）。
                     await db.commit()
-                    # 背压：等任意一个完成再继续遍历（内存有界）
-                    await asyncio.wait(
-                        attachment_tasks, return_when=asyncio.FIRST_COMPLETED
-                    )
+                    # 背压：await db.commit() 让出事件循环期间，已存在的附件
+                    # 可能全部完成并经 done_callback 清空集合——空集合传给
+                    # asyncio.wait 会抛 ValueError（2026-12-19 prod 事故）；
+                    # 窗口已腾出空位时也无需再等。
+                    if attachment_tasks and len(attachment_tasks) >= ATTACHMENT_WINDOW:
+                        await asyncio.wait(
+                            tuple(attachment_tasks),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
                 continue
             if category != "video":
                 stats.skipped_unknown += 1
@@ -890,10 +895,11 @@ async def scan_driver(
         # 终止剩余任务（.part 由附件内部清理，已下载完整的靠下次扫描
         # 的判重兜底）。附件不用 db，与这里的 commit 不冲突。
         if attachment_tasks:
+            pending = tuple(attachment_tasks)
             if cancelled:
-                for task in attachment_tasks:
+                for task in pending:
                     task.cancel()
-            await asyncio.gather(*attachment_tasks, return_exceptions=True)
+            await asyncio.gather(*pending, return_exceptions=True)
         if owns_client:
             await http_client.aclose()
 
