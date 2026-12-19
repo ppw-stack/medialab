@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.drivers.base import DriverError
+from app.adapters.drivers.base import DriverError, TokenRefreshDriver
 from app.adapters.drivers.credential_crypto import (
     SECRET_ENV,
     CredentialCryptoError,
@@ -48,6 +48,7 @@ from app.services.account_status import (
     probe_account,
 )
 from app.services.driver_factory import build_driver
+from app.services.scheduler import JobStep, JobStepItem, build_items
 
 logger = get_logger(__name__)
 
@@ -548,6 +549,101 @@ async def remove_driver(driver_id: int) -> None:
         await delete_driver(db, driver_id)
 
 
+async def refresh_enabled_driver_tokens() -> dict[str, object]:
+    """给所有启用且已有凭据的存储源按需续期（定时作业入口）。
+
+    只在驱动判定临期时发续期请求；Token 仍有效时不打业务接口。扫描列表
+    使用短事务，网络 IO 与凭据写回都在事务外。单源失败只记明细，不中断
+    其它存储源，避免一个账号掉线拖住整轮。
+    """
+    async with session_scope() as db:
+        rows = (
+            (
+                await db.execute(
+                    select(Driver)
+                    .where(
+                        Driver.enabled.is_(True),
+                        Driver.credential.is_not(None),
+                        Driver.credential != "",
+                    )
+                    .order_by(Driver.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        targets = [(row.id, row.type, row.name, row.credential) for row in rows]
+
+    refreshed = 0
+    unchanged = 0
+    skipped = 0
+    errors: list[str] = []
+    items: list[JobStepItem] = []
+    for driver_id, driver_type, name, credential in targets:
+        label = f"{name}（#{driver_id}）"
+        try:
+            driver = build_driver(
+                driver_type,
+                credential,
+                on_token_refresh=_make_token_refresh_persist(driver_id),
+            )
+            if not isinstance(driver, TokenRefreshDriver):
+                skipped += 1
+                items.append(
+                    JobStepItem(label, "skip", None, "该驱动不支持定时续期")
+                )
+                continue
+            did_refresh = await asyncio.wait_for(
+                driver.refresh_token_if_needed(), timeout=60
+            )
+        except Exception as exc:
+            # 单源隔离必须覆盖第三方客户端的未知异常；堆栈留日志，明细给面板。
+            logger.exception("存储源 Token 定时续期失败 driver_id=%s name=%s", driver_id, name)
+            reason = f"{type(exc).__name__}: {exc}"
+            errors.append(f"{label}: {reason}")
+            items.append(JobStepItem(label, "fail", None, reason))
+            continue
+
+        if did_refresh:
+            refreshed += 1
+            logger.info("存储源 Token 已定时续期 driver_id=%s name=%s", driver_id, name)
+            items.append(JobStepItem(label, "ok", None, "已续期并触发凭据写回"))
+        else:
+            unchanged += 1
+            items.append(JobStepItem(label, "skip", None, "Token 未临期，无需续期"))
+
+    failed = len(errors)
+    scanned = len(targets)
+    summary = (
+        f"检查 {scanned} 个存储源：续期 {refreshed}，未临期 {unchanged}，"
+        f"不支持 {skipped}，失败 {failed}"
+        if scanned
+        else "没有启用且已配置凭据的存储源"
+    )
+    step_status = "warn" if failed else ("ok" if scanned else "skip")
+    limited_items, items_total = build_items(items)
+    logger.info("存储源 Token 定时续期完成：%s", summary)
+    return {
+        "scanned": scanned,
+        "refreshed": refreshed,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "failed": failed,
+        "errors": errors,
+        "summary": summary,
+        "steps": [
+            JobStep(
+                "检查并续期存储源",
+                step_status,
+                scanned,
+                summary,
+                items=limited_items,
+                items_total=items_total,
+            )
+        ],
+    }
+
+
 async def probe_driver(driver_id: int) -> AccountStatus:
     """探测存储源状态（测连）。
 
@@ -817,6 +913,7 @@ __all__ = [
     "probe_all_enabled",
     "probe_driver",
     "record_probe",
+    "refresh_enabled_driver_tokens",
     "remove_driver",
     "start_scan_task",
     "store_credential",

@@ -97,6 +97,19 @@ class CloudDriver(Protocol):
 
 
 @runtime_checkable
+class TokenRefreshDriver(Protocol):
+    """支持按需续期凭据的驱动（独立于读取能力）。
+
+    定时续期作业按这个能力协议筛选驱动，不写 ``if driver.type == ...``。
+    返回 ``True`` 表示本次实际换了 Token；``False`` 表示仍有效、未发续期请求。
+    """
+
+    async def refresh_token_if_needed(self) -> bool:
+        """临期时刷新 Token 并触发持久化回调。失败抛 :class:`DriverError`。"""
+        ...
+
+
+@runtime_checkable
 class AuthenticatedDriver(CloudDriver, Protocol):
     """支持扫码登录 / 凭据管理的驱动。"""
 

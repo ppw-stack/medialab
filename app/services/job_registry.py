@@ -23,6 +23,7 @@
 - ``scrape_metadata`` — 媒体刮削（本地目录补 NFO / 图片）
 - ``organize_files`` — 下载整理（源目录 → 媒体库标准结构）
 - ``aggregate_sync`` — 网盘聚合归拢（副数据源 → 主数据源）
+- ``refresh_driver_tokens`` — 启用存储源的临期 Token 自动续期与凭据写回
 - ``cleanup_link_cache`` — 清理过期直链缓存（L1 内存 + L2 表；302 中转用）
 - ``purge_dav_auth_cache`` — 淘汰过期的 WebDAV 认证失败缓存
 
@@ -95,6 +96,9 @@ DEFAULT_CRON: dict[str, str] = {
     # 不是受调度频率限制——跑得再勤也不会超过当日额度。小时级足够，
     # 且撞上额度耗尽时只是「等明天」，不会白扣。
     "aggregate_sync": "29 * * * *",
+    # 存储源 Token 每 30 分钟检查一次；驱动内部提前 5 分钟续期。
+    # 13/43 避开既有作业（*/10、*/5、5,15,…、17 */3、23/29/41/47/7）。
+    "refresh_driver_tokens": "13,43 * * * *",
     # 过期数据清理（此前 cleanup_expired / purge_expired 只有测试调用，
     # 生产从不执行 → L2 缓存表与 DAV 失败记录单调增长）：
     # 47 3  每天 03:47（避开 scrape_metadata 的 41 3）
@@ -287,6 +291,16 @@ JOB_META: tuple[JobMeta, ...] = (
         log_extra_fn=lambda: f" (单轮上限={_current_max_submissions()})",
     ),
     JobMeta(
+        name="refresh_driver_tokens",
+        title="存储源自动续期",
+        description=(
+            "检查所有启用且已配置凭据的存储源，临期自动刷新 Token 并写回"
+            "（每 30 分钟；未临期不发请求）"
+        ),
+        make_func=lambda f: _job_fn(_run_refresh_driver_tokens),
+        module="media",
+    ),
+    JobMeta(
         name="cleanup_link_cache",
         title="清理直链缓存",
         description="删除过期的直链缓存（L2 表 + L1 内存），防止缓存表单调增长（每天 03:47）",
@@ -387,6 +401,7 @@ def preflight_job_imports() -> None:
         "app.services.scrape_jobs",     # _run_scrape_metadata（整理刮削迁移）
         "app.services.organize_service",  # _run_organize（整理刮削迁移）
         "app.services.aggregate_sync",  # _run_aggregate_sync（网盘聚合归拢）
+        "app.services.driver_service",  # _run_refresh_driver_tokens（存储源续期）
         "app.services.svc_factory",     # _run_cleanup_link_cache（get_link_cache）
         "app.services.link_cache",      # get_link_cache() 返回的缓存实现
         "app.services.dav_auth",        # _run_purge_dav_auth_cache
@@ -491,6 +506,13 @@ async def _run_aggregate_sync() -> dict[str, object]:
     from app.services.aggregate_sync import run_aggregate_sync
 
     return await run_aggregate_sync()
+
+
+async def _run_refresh_driver_tokens() -> dict[str, object]:
+    """给全部启用存储源按需续期（服务内逐源隔离失败）。"""
+    from app.services.driver_service import refresh_enabled_driver_tokens
+
+    return await refresh_enabled_driver_tokens()
 
 
 async def _run_cleanup_link_cache() -> dict[str, object]:

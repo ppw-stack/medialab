@@ -578,7 +578,7 @@ class TestTokenRefresh:
         client = driver.client
         assert client.refresh_calls == 0
 
-        await driver._ensure_token()
+        assert await driver.refresh_token_if_needed() is True
 
         assert client.refresh_calls == 1
         assert driver._cred is not None
@@ -590,7 +590,7 @@ class TestTokenRefresh:
         driver = gyp_module.GuangyaDriver(
             _credential_json(expires_at=9_999_999_999)
         )
-        await driver._ensure_token()
+        assert await driver.refresh_token_if_needed() is False
         assert driver.client.refresh_calls == 0
 
     async def test_expired_without_refresh_token_raises(self) -> None:
