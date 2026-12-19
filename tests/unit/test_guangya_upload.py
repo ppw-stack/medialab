@@ -46,17 +46,27 @@ class FakeClient:
         self.token_response: dict[str, Any] | None = None
         #: 各方法的错误注入
         self.errors: dict[str, Exception] = {}
+        #: 各方法「前 N 次抛这个异常」的队列（测瞬态重试——耗尽后走正常逻辑）
+        self.transient_errors: dict[str, list[Exception]] = {}
         #: **同时在飞的 OSS 请求数**（峰值）——测并发用
         self.max_inflight = 0
         self._inflight = 0
         #: 每个分片 PUT 的**完成顺序**（partNumber 序列）
         self.part_order: list[int] = []
+        #: ``oss_request`` 被调用的总次数（含失败重试——测「不重试」时断言 == 1）
+        self.oss_request_calls = 0
         #: 分片 PUT 的**开始顺序**（partNumber 序列）——测并发用
         self.part_start_order: list[int] = []
         #: 每次分片 PUT 的耗时（秒），用于制造乱序完成
         self.part_delay: dict[int, float] = {}
         #: 合并请求的 XML body
         self.complete_body: bytes = b""
+
+    def _maybe_raise_transient(self, method: str) -> None:
+        """按队列注入瞬态异常（耗尽的次数之后走正常路径）。"""
+        queue = self.transient_errors.get(method)
+        if queue:
+            raise queue.pop(0)
 
     def upload_token(
         self,
@@ -66,6 +76,7 @@ class FakeClient:
         md5: str | None = None,
     ) -> dict[str, Any]:
         """取上传凭证。"""
+        self._maybe_raise_transient("upload_token")
         if "upload_token" in self.errors:
             raise self.errors["upload_token"]
         self.token_calls.append(
@@ -91,6 +102,8 @@ class FakeClient:
 
     def oss_request(self, method: str, url: str, *args: Any, **kwargs: Any) -> Any:
         """OSS 请求（单 PUT / 分片初始化 / 分片上传 / 合并）。"""
+        self.oss_request_calls += 1
+        self._maybe_raise_transient("oss_request")
         if "oss_request" in self.errors:
             raise self.errors["oss_request"]
         self.put_calls.append({"method": method, "url": url, **kwargs})
@@ -127,6 +140,7 @@ class FakeClient:
 
     def upload_info(self, task_id: str) -> dict[str, Any]:
         """轮询上传状态。"""
+        self._maybe_raise_transient("upload_info")
         if "upload_info" in self.errors:
             raise self.errors["upload_info"]
         if self.info_queue:
@@ -139,6 +153,7 @@ class FakeClient:
 
     def fs_delete(self, file_ids: list[str]) -> dict[str, Any]:
         """删除文件。"""
+        self._maybe_raise_transient("fs_delete")
         if "fs_delete" in self.errors:
             raise self.errors["fs_delete"]
         self.deleted.extend(file_ids)
@@ -506,3 +521,118 @@ async def test_401且刷新失败抛鉴权错误(client: FakeClient, tmp_path: P
 
     assert exc.value.kind == "auth"
     assert "401" in str(exc.value)
+
+
+def _dns_error() -> Exception:
+    """造一个生产里看到的 DNS 解析失败（``[Errno -3] Temporary failure ...``）。"""
+    import socket
+
+    return socket.gaierror(-3, "Temporary failure in name resolution")
+
+
+class TestTransientNetworkRetry:
+    """2026-12-19 生产实测：容器 DNS 偶发解析失败 → 上传直接失败。
+
+    ``_call_oss`` / ``_call`` 对连接建立阶段的瞬态网络错误要退避重试
+    （5/10/15s，测试里被 conftest 压成 0），而不是一次抖动就判整个文件失败。
+    """
+
+    async def test_oss_single_put_retries_after_dns_failure(
+        self, uploader: GuangyaUploader, client: FakeClient, tmp_path: Path
+    ) -> None:
+        """小文件单 PUT 遇 DNS 抖动 → 重试成功（不再整个文件失败）。"""
+        client.transient_errors["oss_request"] = [_dns_error(), _dns_error()]
+        path = tmp_path / "a.bin"
+        path.write_bytes(b"x" * 100)
+
+        result = await uploader.upload_file(path, "dir-1")
+
+        assert result.file_id == "fid-1"
+        # 3 次尝试 = 2 次瞬态失败 + 1 次成功
+        assert len(client.put_calls) == 1
+        assert client.errors == {}
+
+    async def test_oss_retry_exhausted_raises_driver_error(
+        self, uploader: GuangyaUploader, client: FakeClient, tmp_path: Path
+    ) -> None:
+        """瞬态错误用尽重试次数 → 抛 DriverError，文案保留底层原因。"""
+        client.transient_errors["oss_request"] = [_dns_error() for _ in range(4)]
+        path = tmp_path / "a.bin"
+        path.write_bytes(b"x" * 100)
+
+        with pytest.raises(DriverError, match="Temporary failure in name resolution"):
+            await uploader.upload_file(path, "dir-1")
+        assert client.transient_errors["oss_request"] == []
+
+    async def test_oss_non_transient_error_not_retried(
+        self, uploader: GuangyaUploader, client: FakeClient, tmp_path: Path
+    ) -> None:
+        """非瞬态错误（如 Server disconnected）不重试——别把真错误变成重试风暴。"""
+        import httpx
+
+        client.transient_errors["oss_request"] = [
+            httpx.RemoteProtocolError("Server disconnected"),
+        ]
+        path = tmp_path / "a.bin"
+        path.write_bytes(b"x" * 100)
+
+        with pytest.raises(DriverError, match="Server disconnected"):
+            await uploader.upload_file(path, "dir-1")
+        # 只尝试了一次（瞬态重试没有生效）
+        assert client.oss_request_calls == 1
+
+    async def test_upload_token_retries_after_dns_failure(
+        self, uploader: GuangyaUploader, client: FakeClient, tmp_path: Path
+    ) -> None:
+        """业务接口（upload_token）遇 DNS 抖动 → 重试成功。"""
+        client.transient_errors["upload_token"] = [_dns_error()]
+        path = tmp_path / "a.bin"
+        path.write_bytes(b"x" * 100)
+
+        result = await uploader.upload_file(path, "dir-1")
+
+        assert result.file_id == "fid-1"
+        assert len(client.token_calls) == 1
+
+    async def test_upload_info_retries_after_dns_failure(
+        self, uploader: GuangyaUploader, client: FakeClient, tmp_path: Path
+    ) -> None:
+        """轮询 upload_info 遇 DNS 抖动 → 重试成功。"""
+        client.transient_errors["upload_info"] = [_dns_error()]
+        path = tmp_path / "a.bin"
+        path.write_bytes(b"x" * 100)
+
+        result = await uploader.upload_file(path, "dir-1")
+
+        assert result.file_id == "fid-1"
+
+    async def test_multipart_part_retries_after_dns_failure(
+        self, uploader: GuangyaUploader, client: FakeClient, tmp_path: Path
+    ) -> None:
+        """大文件分片中途一片遇 DNS 抖动 → 只重试该分片，不重传整个文件。"""
+        # 第一次 PUT（第 1 片）抛一次 DNS 错误，之后正常
+        client.transient_errors["oss_request"] = []
+        original_oss_request = client.oss_request
+
+        def _flaky_oss(method: str, url: str, *args: Any, **kwargs: Any) -> Any:
+            if method == "PUT" and "partNumber=1" in url and not getattr(
+                client, "_flaked", False
+            ):
+                client._flaked = True  # type: ignore[attr-defined]
+                raise _dns_error()
+            return original_oss_request(method, url, *args, **kwargs)
+
+        client.oss_request = _flaky_oss  # type: ignore[method-assign]
+        from app.adapters.drivers.guangya_upload import CHUNK_SIZE
+
+        path = tmp_path / "big.bin"
+        path.write_bytes(b"x" * (CHUNK_SIZE + 100))
+
+        result = await uploader.upload_file(path, "dir-1")
+
+        assert result.file_id == "fid-1"
+        assert getattr(client, "_flaked", False) is True
+        # 第 1 片失败一次后重试成功 + 第 2 片成功 = 2 次成功的分片 PUT
+        # （失败的那次不进 put_calls——它在 delegate 之前就抛了）
+        put_parts = [c for c in client.put_calls if "partNumber=" in c["url"]]
+        assert len(put_parts) == 2

@@ -48,6 +48,7 @@ from app.adapters.drivers.guangya_credential import (
     GuangyaCredential,
     decode_credential,
 )
+from app.adapters.drivers.net_retry import retry_on_transient_network_error
 from app.core.logging import get_logger
 from app.core.rate_limit import rate_limiter
 
@@ -336,13 +337,18 @@ class GuangyaDriver:
         if cred is None:
             raise DriverError("未配置光鸭凭据", kind="auth")
 
-        await rate_limiter.acquire(PROVIDER)
-        try:
+        async def _once() -> Any:
             # **必须放线程池**——``refresh_token()`` 是同步 HTTP 调用
             # （含 MD5 计算 + 网络往返），直接跑会阻塞事件循环：
             # 实测 prod 启动时 healthcheck 连续 3 次超时（5s），
             # 容器被判 unhealthy、API 不可达。
-            result = await asyncio_to_thread(self.client.refresh_token)
+            await rate_limiter.acquire(PROVIDER)
+            return await asyncio_to_thread(self.client.refresh_token)
+
+        try:
+            result = await retry_on_transient_network_error(
+                _once, label="光鸭 Token 刷新"
+            )
         except Exception as exc:
             raise DriverError(f"光鸭 Token 刷新失败：{exc}", kind="auth") from exc
 
@@ -440,7 +446,6 @@ class GuangyaDriver:
         if not cred.client_refresh_token:
             return False
 
-        await rate_limiter.acquire(PROVIDER)
         try:
             result = await self._refresh_client_token(cred)
         except DriverError:
@@ -501,9 +506,16 @@ class GuangyaDriver:
             "client_id": CLIENT_ID_MAC,
         }
         url = f"{_account_base_url()}/v1/auth/token"
-        try:
+
+        async def _once() -> httpx.Response:
+            await rate_limiter.acquire(PROVIDER)
             async with httpx.AsyncClient(timeout=20.0) as http:
-                response = await http.post(url, json=payload, headers=headers)
+                return await http.post(url, json=payload, headers=headers)
+
+        try:
+            response = await retry_on_transient_network_error(
+                _once, label="光鸭客户端 Token 刷新"
+            )
         except httpx.HTTPError as exc:
             raise DriverError(f"光鸭客户端刷新请求失败：{exc}", kind="auth") from exc
         try:
@@ -529,7 +541,15 @@ class GuangyaDriver:
         bucket: str | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """调一次业务接口（自动限速 + Token 刷新 + 错误码映射）。
+        """调一次业务接口（自动限速 + 瞬态重试 + Token 刷新 + 错误码映射）。
+
+        **瞬态网络错误重试**：容器 DNS 偶发解析失败（``[Errno -3]
+        Temporary failure in name resolution``，2026-12-19 生产实测）时，
+        连接根本没建立 → 按
+        :data:`~app.adapters.drivers.net_retry.TRANSIENT_RETRY_DELAYS`
+        退避重试。只有连接建立阶段的错误才重试（见 ``net_retry`` 模块说明），
+        所以 ``fs_files`` / ``download_url`` / ``fs_create_dir`` 这些业务
+        接口重试无副作用。
 
         **401 兜底**：服务端把 token 判死时，本地记录的 ``expires_at`` 可能
         还没到（账号在别处重新登录会**立即作废**旧 token）——此时强制刷新
@@ -541,10 +561,16 @@ class GuangyaDriver:
                 :data:`PROVIDER_LINK`（官方限频更严，2 次/秒）。
         """
         await self._ensure_token()
-        await rate_limiter.acquire(bucket or PROVIDER)
-        try:
-            result = await asyncio_to_thread(
+
+        async def _once() -> Any:
+            await rate_limiter.acquire(bucket or PROVIDER)
+            return await asyncio_to_thread(
                 getattr(self.client, method), *args, **kwargs
+            )
+
+        try:
+            result = await retry_on_transient_network_error(
+                _once, label=f"光鸭接口 {method}"
             )
         except Exception as exc:
             if not is_unauthorized_error(exc):
@@ -552,8 +578,8 @@ class GuangyaDriver:
             # 401 → 强制刷新一次再重试（**只重试一次**，避免无限循环）
             await self._recover_unauthorized(method, exc)
             try:
-                result = await asyncio_to_thread(
-                    getattr(self.client, method), *args, **kwargs
+                result = await retry_on_transient_network_error(
+                    _once, label=f"光鸭接口 {method}"
                 )
             except Exception as retry_exc:
                 raise DriverError(
@@ -1030,9 +1056,14 @@ class GuangyaDriver:
         Raises:
             DriverError: 取 token 失败（id/码不对 → 112 / 209）。
         """
-        try:
-            resp = await asyncio_to_thread(
+        async def _once() -> Any:
+            return await asyncio_to_thread(
                 self.client.share_access_token, url_id, code
+            )
+
+        try:
+            resp = await retry_on_transient_network_error(
+                _once, label="光鸭取分享访问令牌"
             )
         except Exception as exc:
             raise DriverError(f"光鸭取分享访问令牌失败：{exc}") from exc
@@ -1089,11 +1120,17 @@ class GuangyaDriver:
             分享里的 fileId 列表（**空 = 分享内容为空**）。
         """
         await self._ensure_token()
-        # ⚠️ **限速不能省**：`_call` 走限速器，这里直接调库方法——不限制
-        # 的话，扫描分享内容（一轮几十个文件）会打出突发请求
-        await rate_limiter.acquire(PROVIDER)
-        payload = await asyncio_to_thread(
-            self.client.share_files_list, access_token, "", 1, 100
+
+        async def _once() -> Any:
+            # ⚠️ **限速不能省**：`_call` 走限速器，这里直接调库方法——不限制
+            # 的话，扫描分享内容（一轮几十个文件）会打出突发请求
+            await rate_limiter.acquire(PROVIDER)
+            return await asyncio_to_thread(
+                self.client.share_files_list, access_token, "", 1, 100
+            )
+
+        payload = await retry_on_transient_network_error(
+            _once, label="光鸭列分享内容"
         )
         code = payload.get("code")
         if code not in (None, 0):
@@ -1264,13 +1301,19 @@ class GuangyaDriver:
             "Content-Type": "application/json",
             "Accept": "application/json, text/plain, */*",
         }
-        await rate_limiter.acquire(PROVIDER_LINK)
         url = f"{_api_base_url()}{CLIENT_LINK_PATH}"
-        try:
+
+        async def _once() -> httpx.Response:
+            await rate_limiter.acquire(PROVIDER_LINK)
             async with httpx.AsyncClient(timeout=20.0) as http:
-                response = await http.post(
+                return await http.post(
                     url, json={"fileId": str(remote_id)}, headers=headers
                 )
+
+        try:
+            response = await retry_on_transient_network_error(
+                _once, label="光鸭客户端换直链"
+            )
         except httpx.HTTPError as exc:
             raise DriverError(f"光鸭客户端换直链失败：{exc}") from exc
         try:
@@ -1393,13 +1436,17 @@ class GuangyaDriver:
         （与库的 ``_get_auth_headers`` 一致）。
         """
         await self._ensure_token()
-        await rate_limiter.acquire(PROVIDER)
         url = f"{_api_base_url()}/nd.bizassets.s/v1/get_assets"
-        try:
+
+        async def _once() -> httpx.Response:
+            await rate_limiter.acquire(PROVIDER)
             async with httpx.AsyncClient(timeout=20.0) as http:
-                response = await http.post(
-                    url, json={}, headers=self._auth_headers()
-                )
+                return await http.post(url, json={}, headers=self._auth_headers())
+
+        try:
+            response = await retry_on_transient_network_error(
+                _once, label="光鸭获取容量"
+            )
         except httpx.HTTPError as exc:
             raise DriverError(f"光鸭获取容量失败：{exc}") from exc
         try:

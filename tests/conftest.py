@@ -408,6 +408,7 @@ def fast_production_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     （假驱动同步落地）即命中、不受影响；万一有用例故意不落地，也不会卡满
     生产的 600s。显式设过该值的用例同样会覆盖本 fixture。
     """
+    from app.adapters.drivers import net_retry
     from app.adapters.metadata import tmdb
     from app.services import aggregate_sync, attachments
 
@@ -416,3 +417,5 @@ def fast_production_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aggregate_sync, "SHARE_TRANSFER_WAIT_SEC", 5.0)
     monkeypatch.setattr(attachments, "RETRY_BACKOFF_SEC", 0.0)
     monkeypatch.setattr(tmdb, "RETRY_BACKOFF_SEC", 0.0)
+    # 光鸭瞬态网络错误重试（5/10/15s）——测试里压成 0，不真等
+    monkeypatch.setattr(net_retry, "TRANSIENT_RETRY_DELAYS", (0.0, 0.0, 0.0))
