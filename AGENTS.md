@@ -452,6 +452,11 @@
   - 实测：辅种站扫 1696 个顶层条目（1670 有主 / 63 孤儿，其中 39 空目录 + 24 有内容 612.85 GB），CIFS 全量扫 **约 40 秒**
   - **降级不静默**：目录未挂载 / 不可读 / 下载器拉取失败 → 记 `error` 字段（前端据此显示原因），作业不炸
   - 契约由 `tests/unit/test_orphan_scanner.py` + `test_orphan_deleter.py` + `test_downloader_adapters.py` + `tests/integration/test_cross_seed_orphan.py` + `test_api.py` + `test_db_models.py` 固化
+- **存储源 Token 定时续期**（2026-12-19 加入，`refresh_driver_tokens`）：
+  - 此前只有「业务调用时按需续期 + 401 强制刷新」，**没有独立 cron**——闲置存储源的 access token 会过期，直到下次业务调用才刷新；这不是定时任务执行失败，而是任务根本不存在。
+  - 新作业默认 `13,43 * * * *`（每 30 分钟），扫描所有**启用且已有凭据**的存储源；通过 `TokenRefreshDriver.refresh_token_if_needed()` 能力协议复用驱动内部的临期判断（光鸭提前 5 分钟），未临期零请求，续期后走既有 `on_token_refresh` 合并写回。**不要**每轮 `force_refresh_token()`——那会增加 token 轮换与并发写回风险。
+  - 短事务读列表后关闭，网络 IO 在事务外；单源 60s 超时、失败不影响其它源，逐源成功 / 未临期 / 不支持 / 失败写入作业历史。按需续期与 401 重试保留作兜底。
+  - 契约由 `tests/integration/test_driver_token_refresh.py` + `tests/unit/test_guangya_driver.py` + `tests/unit/test_scheduler.py` 固化
 - **存储源测连缓存**（2026-11-06 加入，`app/services/driver_service.py`）：
   - **进程内缓存**（`_probe_cache`：`driver_id → CachedProbe`）承载启动自动测连 + 手动测连的结果，`GET /drivers` 通过 `DriverOut.conn` 携带（`null` = 未测连）
   - **缓存是「快照」，不是实时状态**——只在进程启动时刷新一次。前端**必须显示 `checked_at`**（超 30 分钟标「状态已过期」），否则用户会把几小时前的「正常」当成实时的

@@ -580,6 +580,31 @@ class GuangyaDriver:
                 f"光鸭接口 {method} 鉴权失败（401）：{exc}", kind="auth"
             ) from refresh_exc
 
+    async def refresh_token_if_needed(self) -> bool:
+        """临期时续期主 Token，并返回本次是否实际刷新。
+
+        定时作业通过这个公开能力入口复用按需续期的完整判断（Web / 客户端
+        身份、提前 5 分钟、401 以外的过期时间处理），不另写一套到期规则。
+        未临期时不会发网络请求；刷新成功仍由既有回调合并写回 DB。
+        """
+        cred = self._cred
+        if cred is None:
+            raise DriverError("未配置光鸭凭据", kind="auth")
+        before = (
+            cred.access_token,
+            cred.expires_at,
+            cred.client_access_token,
+            cred.client_expires_at,
+        )
+        await self._ensure_token()
+        after = (
+            cred.access_token,
+            cred.expires_at,
+            cred.client_access_token,
+            cred.client_expires_at,
+        )
+        return after != before
+
     async def force_refresh_token(self) -> None:
         """强制刷新主 token 并同步进业务客户端。
 
