@@ -586,6 +586,14 @@ class GuangyaDriver:
         定时作业通过这个公开能力入口复用按需续期的完整判断（Web / 客户端
         身份、提前 5 分钟、401 以外的过期时间处理），不另写一套到期规则。
         未临期时不会发网络请求；刷新成功仍由既有回调合并写回 DB。
+
+        Returns:
+            bool: 本次调用是否实际完成了 Token 刷新（``True`` 表示 token
+                已变化，``False`` 表示未临期或过期时间未知未刷新）。
+
+        Raises:
+            DriverError: 未配置光鸭凭据（kind="auth"），或底层续期失败
+                （无 ``refresh_token`` / 刷新请求失败，kind="auth"）。
         """
         cred = self._cred
         if cred is None:
