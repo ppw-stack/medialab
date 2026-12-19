@@ -811,10 +811,11 @@ class TestAttachmentBackpressure:
         await db_session.commit()
 
         window = 3
-        monkeypatch.setattr("app.services.media.ATTACHMENT_WINDOW", window)
-        monkeypatch.setattr("app.services.media.ATTACHMENT_CONCURRENCY", window)
-
         total = window * 2 + 1
+        monkeypatch.setattr("app.services.media.ATTACHMENT_WINDOW", window)
+        # 并发上限高于总任务数，避免信号量掩盖背压窗口约束
+        monkeypatch.setattr("app.services.media.ATTACHMENT_CONCURRENCY", total)
+
         for i in range(total):
             fake_driver.add_file(
                 f"pc{i}", f"poster_{i}.jpg", path=f"/影视/poster_{i}.jpg", size=4
