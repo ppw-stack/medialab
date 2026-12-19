@@ -1190,3 +1190,159 @@ class TestUnauthorizedFallback:
         assert "boom" in str(exc.value)
         assert client.refresh_calls == 0
         assert client.seen_tokens == ["tok"]
+
+
+class TestTransientNetworkRetry:
+    """2026-12-19 生产实测：容器 DNS 偶发解析失败。
+
+    同一天日志 61 条命中：``fs_files`` 扫描失败 2 次、中转 ``download_url``
+    失败、附件换直链失败……驱动层的 ``_call`` / 客户端换直链 / token 续期
+    都要对「连接建立阶段的瞬态网络错误」退避重试。
+    """
+
+    @staticmethod
+    def _dns_error() -> Exception:
+        import socket
+
+        return socket.gaierror(-3, "Temporary failure in name resolution")
+
+    async def test_business_call_retries_after_dns_failure(self) -> None:
+        """``_call``（如 ``fs_files``）遇 DNS 抖动 → 重试成功。"""
+        attempts = 0
+
+        def _flaky(self: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise TestTransientNetworkRetry._dns_error()
+            return {"code": 0, "msg": "success", "data": {"total": 0, "list": []}}
+
+        FakeGuangyaClient.fs_files_impl = _flaky  # type: ignore[assignment]
+        driver = gyp_module.GuangyaDriver(
+            _credential_json(
+                access_token="tok", refresh_token="ref", expires_at=9_999_999_999
+            )
+        )
+
+        payload = await driver._call("fs_files", parent_id="*")
+
+        assert payload["code"] == 0
+        assert attempts == 3
+
+    async def test_business_call_gives_up_after_retries(self) -> None:
+        """瞬态错误用尽重试 → 抛 DriverError（文案保留 DNS 原因）。"""
+        attempts = 0
+
+        def _always_dns(self: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            raise TestTransientNetworkRetry._dns_error()
+
+        FakeGuangyaClient.fs_files_impl = _always_dns  # type: ignore[assignment]
+        driver = gyp_module.GuangyaDriver(
+            _credential_json(
+                access_token="tok", refresh_token="ref", expires_at=9_999_999_999
+            )
+        )
+
+        with pytest.raises(DriverError, match="Temporary failure in name resolution"):
+            await driver._call("fs_files", parent_id="*")
+        # 1 次 + 3 次重试（conftest 把退避压成 0，但次数不变）
+        assert attempts == 4
+
+    async def test_non_transient_error_is_not_retried(self) -> None:
+        """非瞬态异常（读超时 / 业务错误）不重试——别把真错误变成重试风暴。"""
+        import httpx
+
+        attempts = 0
+
+        def _read_timeout(self: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            raise httpx.ReadTimeout("read timed out")
+
+        FakeGuangyaClient.fs_files_impl = _read_timeout  # type: ignore[assignment]
+        driver = gyp_module.GuangyaDriver(
+            _credential_json(
+                access_token="tok", refresh_token="ref", expires_at=9_999_999_999
+            )
+        )
+
+        with pytest.raises(DriverError, match="read timed out"):
+            await driver._call("fs_files", parent_id="*")
+        assert attempts == 1
+
+    async def test_client_direct_link_retries_after_dns_failure(self) -> None:
+        """客户端 token 换直链（httpx）遇 DNS 抖动 → 重试成功。"""
+        import httpx
+
+        driver = gyp_module.GuangyaDriver(
+            _credential_json(
+                client_access_token="client-tok",
+                client_expires_at=9_999_999_999,
+                client_device_id="client-dev",
+            )
+        )
+        attempts = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise httpx.ConnectError(
+                    "[Errno -3] Temporary failure in name resolution"
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"signedURL": "https://cdn.test/c", "urlDuration": 21600},
+                },
+            )
+
+        original = httpx.AsyncClient
+
+        class _Patched(original):  # type: ignore[misc, valid-type]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                kwargs.pop("transport", None)
+                super().__init__(
+                    *args, transport=httpx.MockTransport(handler), **kwargs
+                )
+
+        httpx.AsyncClient = _Patched  # type: ignore[misc]
+        try:
+            link = await driver.get_direct_link("123", "Player/1.0")
+        finally:
+            httpx.AsyncClient = original  # type: ignore[misc]
+
+        assert link.url == "https://cdn.test/c"
+        assert attempts == 3
+
+    async def test_web_token_refresh_retries_after_dns_failure(self) -> None:
+        """Web token 续期（guangyaclient.refresh_token）遇 DNS 抖动 → 重试成功。
+
+        ``refresh_token`` 上一次失败后重试是幂等的（refresh_token 服务端不轮换
+        时也一样）；失败会让整个操作判鉴权失败（kind=auth），所以必须重试。
+        """
+        driver = gyp_module.GuangyaDriver(
+            _credential_json(
+                access_token="old", refresh_token="ref", expires_at=1
+            )
+        )
+        client = driver.client
+        original_refresh = client.refresh_token
+        attempts = 0
+
+        def _flaky_refresh() -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 2:
+                raise TestTransientNetworkRetry._dns_error()
+            return original_refresh()
+
+        client.refresh_token = _flaky_refresh  # type: ignore[method-assign]
+
+        await driver._ensure_token()
+
+        assert attempts == 2
+        assert client.refresh_calls == 1

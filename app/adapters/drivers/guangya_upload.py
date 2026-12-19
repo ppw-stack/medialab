@@ -72,6 +72,7 @@ import httpx
 
 from app.adapters.drivers.base import DriverError
 from app.adapters.drivers.guangya import PROVIDER, is_unauthorized_error
+from app.adapters.drivers.net_retry import retry_on_transient_network_error
 from app.adapters.drivers.upload_base import UploadResult
 from app.core.logging import get_logger
 from app.core.rate_limit import rate_limiter
@@ -189,7 +190,12 @@ class GuangyaUploader:
     # -- 底层调用 --
 
     async def _call(self, method: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """调一次业务接口（限速 + 错误映射 + 401 兜底）。
+        """调一次业务接口（限速 + 瞬态重试 + 错误映射 + 401 兜底）。
+
+        **瞬态网络错误重试**：容器 DNS 偶发解析失败（``[Errno -3]
+        Temporary failure in name resolution``）时，连接根本没建立 → 按
+        :data:`~app.adapters.drivers.net_retry.TRANSIENT_RETRY_DELAYS`
+        退避重试（连接建立阶段的错误才重试，见 ``net_retry`` 模块说明）。
 
         **401 兜底**：token 被服务端判死时（本地记录的过期时间可能还没到）
         让驱动强制刷新一次再重试——上传器的客户端与驱动是**同一个实例**，
@@ -200,10 +206,15 @@ class GuangyaUploader:
                 失败时抛鉴权错误（kind="auth"）；刷新后重试仍失败同样抛
                 DriverError。
         """
-        await rate_limiter.acquire(PROVIDER)
-        try:
-            result = await asyncio.to_thread(
+        async def _once() -> Any:
+            await rate_limiter.acquire(PROVIDER)
+            return await asyncio.to_thread(
                 getattr(self._client, method), *args, **kwargs
+            )
+
+        try:
+            result = await retry_on_transient_network_error(
+                _once, label=f"光鸭接口 {method}"
             )
         except Exception as exc:
             if not is_unauthorized_error(exc) or self._driver is None:
@@ -217,8 +228,8 @@ class GuangyaUploader:
                     f"光鸭接口 {method} 鉴权失败（401）：{exc}", kind="auth"
                 ) from refresh_exc
             try:
-                result = await asyncio.to_thread(
-                    getattr(self._client, method), *args, **kwargs
+                result = await retry_on_transient_network_error(
+                    _once, label=f"光鸭接口 {method}"
                 )
             except Exception as retry_exc:
                 raise DriverError(
@@ -227,11 +238,23 @@ class GuangyaUploader:
         return result if isinstance(result, dict) else {}
 
     async def _call_oss(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        """调 OSS 相关方法（同样限速——OSS 是光鸭的资源）。"""
-        await rate_limiter.acquire(PROVIDER)
-        try:
+        """调 OSS 相关方法（限速 + 瞬态网络错误重试——OSS 是光鸭的资源）。
+
+        **瞬态重试不能省**（2026-12-19 生产实测）：分片上传一个 5MB 片
+        偶发 DNS 解析失败 → 整个文件已传的几十 MB 白费、直接判
+        ``上传失败：光鸭 OSS 调用失败：[Errno -3] ...``。OSS 的 PUT /
+        分片 PUT 幂等，连接建立阶段失败时重试无副作用（见 ``net_retry``
+        模块说明）。
+        """
+        async def _once() -> Any:
+            await rate_limiter.acquire(PROVIDER)
             return await asyncio.to_thread(
                 getattr(self._client, method), *args, **kwargs
+            )
+
+        try:
+            return await retry_on_transient_network_error(
+                _once, label=f"光鸭 OSS {method}"
             )
         except Exception as exc:
             raise DriverError(f"光鸭 OSS 调用失败：{exc}") from exc

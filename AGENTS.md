@@ -565,6 +565,7 @@
   - **附件下载并发 3 路**（同日生产实测，`media.py` 的 `_sync_attachment_counted`）：串行时首次全量附件 ~18s/个（CDN 掐连接 → 3 次重试 × 60s 超时的长尾），几千个附件 = 十几小时。换直链走全局限速器天然安全，并发只摊掉 CDN 等待；`ATTACHMENT_CONCURRENCY` 从 4 调到 **3**（并发 4 失败率 17%：`peer closed connection without sending complete message body`；并发 2 对比实测成功率 91%、41 个/分钟），`ATTACHMENT_WINDOW=64` 做背压；扫描取消时终止剩余附件任务，正常结束等全部收尾（统计才完整）
   - **附件失败的三种模式与对策**（同日实测）：① 光鸭直链是**一次性**的——同一个 URL 第二次访问必然失败（故每次重试都换新链 ✅）② **网络抖动**：<生产机> 容器 DNS 偶发 `Temporary failure in name resolution`、CDN `ConnectTimeout` → 退避从 1s 提到 **5s**（5/10/15s，跨过抖动窗口）+ 重试次数 3→**4** ③ **附件超时是敏感参数**：共享 client 的 60s 会让卡死连接占住 worker 60s（长尾毒瘤），但**压到 15s 更糟**——实测失败率从 0.24%（60s）飙到 12~17%（光鸭部分 CDN 节点首次 GET 无缓存，15s 不够）。折中 **45s**：给慢节点留够时间，又短一截
   - **换直链要对齐官方限频**（同日实测）：官方是 5 次/秒（列目录）/ **2 次/秒（换直链）**，但限速器只有一个光鸭桶（0.2s = 5/s）→ 并发 4 时换直链超限 2.5 倍 → 光鸭软限频 → 扫描速率从 45 掉到 21 个/分钟、30 分钟 96 次重试。修法：`get_direct_link` 走独立桶 `guangya_link`（`guangya_link_rate_limit_interval_sec`，默认 0.5s）；播放换直链同样受益（账号级配额本就该共享）
+  - **光鸭底层调用对瞬态网络错误退避重试**（2026-12-19 加入，`app/adapters/drivers/net_retry.py`）：容器 DNS 偶发 `[Errno -3] Temporary failure in name resolution`（`127.0.0.11` 转发到上游抖动）——当天日志 61 条命中（`fs_files` 扫描失败、中转 `download_url` 失败、**OSS 上传失败导致整个文件报废**、附件换直链、站点优惠判定）。`guangya.py:_call` / `guangya_upload.py:_call_oss` / `_call` / `_client_direct_link` / `_refresh_*_token` / `_call_assets` / 分享接口统一走 `retry_on_transient_network_error`：**4 次尝试、退避 5/10/15s**（与附件下载同口径）。**判定只认「连接建立阶段」的失败**（`socket.gaierror` / `httpx.ConnectError` / `ConnectTimeout` / `PoolTimeout` / `EAI_AGAIN` 等，沿 `__cause__`/`__context__` 链找 + 文案兜底）——请求根本没发出，重试无副作用；**不重试** `ReadTimeout` / `RemoteProtocolError` / HTTP 4xx-5xx / 业务错误码（请求可能已送达，重试可能重复建任务）。新增底层调用路径时请复用该 helper，别自己写一套重试
   - **条目缺 `fullParentIds` / 目录映射缺失 >10 → 报错不静默**——静默跳过会把故障伪装成「媒体库为空」，且 prune 会把「源端还在」的文件当孤儿删掉；少量缺失用 fileId 占位（路径可复现，不产出错路径）
   - **目录 `utime` 不可靠，别想做剪枝**（实测）：建子目录会变，**改名/删除都不变**——用它跳过子树必漏文件
   - **翻页防御上限**（`MAX_LIST_PAGES=1000`）：`cloud_task_list` 实测会忽略 `page` 参数无限返回同一页（1.5s 打出 2 万+ 请求）；`fs_files` 一旦同款故障必须可见失败
@@ -637,7 +638,7 @@
   - **盘点走全账号批量列表**（`fs_files(parent_id="*")` + `fullParentIds` 链）：788 目录 / 15107 文件 ≈ 16 个请求出全量索引，比逐目录爬快两个数量级
   - 逐目录：建目标目录 → 批量 copy（20/批）→ 等落地 → 校验（**全部比字节数，≥1 MB 再比 gcid**）→ 批量 delete（50/批）→ 重列确认文件消失 → 最后自底向上清空目录
   - **删除只走 `fs_delete`（进回收站），绝不碰 `fs_clear_recycle_bin`**
-  - ⚠️ **<生产机> 容器 DNS 偶发 `Temporary failure in name resolution`**（已知问题）→ 驱动层 `_call` **不重试网络失败**，脚本必须自带重试（4 次、3/6/9/12 s 退避）
+  - ⚠️ **<生产机> 容器 DNS 偶发 `Temporary failure in name resolution`**（已知问题）→ 驱动层（`_call` / `_call_oss` / 直链 httpx 调用）现由 `app/adapters/drivers/net_retry.py` 对**连接建立阶段**的瞬态错误退避重试（5/10/15 s，共 4 次尝试）；手工脚本仍建议自带重试（4 次、3/6/9/12 s 退避）
   - 实测战绩：2026-11-13 三轮共归置 **508 个文件 / 9.56 GB**，失败 0
 
 - **<nas> NAS 上三个目录的分工**（2026-11-13 摸清，别搞混）：
