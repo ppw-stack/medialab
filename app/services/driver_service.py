@@ -161,7 +161,7 @@ def mask_credential(credential: str | None) -> str:
     """凭据掩码（前端展示用，不回传明文）。"""
     if not credential:
         return ""
-    if credential.startswith(("p115cipher:", "gypcipher:")):
+    if credential.startswith(("p115cipher:", "gypcipher:", "wdcipher:")):
         return "encrypted"
     return f"set({len(credential)} chars)"
 

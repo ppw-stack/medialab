@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -127,9 +129,7 @@ async def start_qr(driver_id: int, *, client_mode: bool = False) -> QRStartResul
         raise DriverAuthError(str(exc), status_code=502) from exc
     except Exception as exc:
         raise DriverAuthError(f"启动扫码失败：{exc}", status_code=502) from exc
-    return QRStartResult(
-        session_id=gyp_result.session_id, qr_image_b64=gyp_result.qr_image_b64
-    )
+    return QRStartResult(session_id=gyp_result.session_id, qr_image_b64=gyp_result.qr_image_b64)
 
 
 async def qr_status(driver_id: int, session_id: str) -> QRStatusResult:
@@ -221,9 +221,7 @@ async def _store_guangya_credential(
             cred.device_id = device
             cred.expires_at = expires_at
 
-        await store_credential(
-            db, driver_id, cred.to_json(), scheme=guangya_credential.SCHEME
-        )
+        await store_credential(db, driver_id, cred.to_json(), scheme=guangya_credential.SCHEME)
 
 
 # ================================================================ 短信登录（光鸭）
@@ -240,9 +238,7 @@ async def send_sms_code(driver_id: int, phone: str) -> SmsSendResult:
         result = await guangya_auth.send_sms_code(phone)
     except guangya_auth.GuangyaAuthError as exc:
         raise DriverAuthError(str(exc), status_code=502) from exc
-    return SmsSendResult(
-        captcha_token=result.captcha_token, captcha_url=result.captcha_url
-    )
+    return SmsSendResult(captcha_token=result.captcha_token, captcha_url=result.captcha_url)
 
 
 async def verify_sms_code(
@@ -279,3 +275,65 @@ __all__ = [
     "start_qr",
     "verify_sms_code",
 ]
+
+
+# ================================================================ WebDAV 凭据
+
+
+WEBDAV_SCHEME = "wdcipher:v2:"
+WEBDAV_SCHEME_PREFIX = "wdcipher:"
+
+
+async def set_webdav_credential(driver_id: int, *, url: str, username: str, password: str) -> None:
+    """保存 WebDAV 凭据（地址 + 用户名 + 密码），加密落盘。
+
+    保存前用一次 ``PROPFIND Depth: 0`` 验证可达与认证通过——错密码
+    在配置时就报出来，而不是等同步任务失败。
+
+    Raises:
+        DriverAuthError: 类型不是 webdav（400）/ 地址非法（400）/
+            连通或认证失败（400，用户可改正）。
+        DriverServiceError: 存储源不存在（404）/ 加密失败。
+    """
+    import httpx
+
+    driver_type = await _driver_type(driver_id)
+    if driver_type != "webdav":
+        raise DriverAuthError(
+            "该存储源不支持账号密码登录（仅 WebDAV）", status_code=400, kind="invalid"
+        )
+    clean_url = (url or "").strip().rstrip("/")
+    if not clean_url.startswith(("http://", "https://")):
+        raise DriverAuthError(
+            "WebDAV 地址必须以 http:// 或 https:// 开头", status_code=400, kind="invalid"
+        )
+
+    headers = {"Depth": "0"}
+    if username or password:
+        token = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+        headers["Authorization"] = f"Basic {token}"
+    try:
+        resp = await httpx.AsyncClient(timeout=15.0, follow_redirects=True).request(
+            "PROPFIND", clean_url + "/", headers=headers
+        )
+    except httpx.HTTPError as exc:
+        raise DriverAuthError(f"WebDAV 连接失败：{exc}", status_code=400, kind="invalid") from exc
+    if resp.status_code == 401:
+        raise DriverAuthError(
+            "WebDAV 认证失败（401）：用户名或密码错误", status_code=400, kind="invalid"
+        )
+    if resp.status_code not in (200, 207):
+        raise DriverAuthError(
+            f"WebDAV 地址不可用（HTTP {resp.status_code}）", status_code=400, kind="invalid"
+        )
+
+    payload = json.dumps(
+        {"url": clean_url, "username": username, "password": password},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    from app.db.session import session_scope
+
+    async with session_scope() as db:
+        await store_credential(db, driver_id, payload, scheme=WEBDAV_SCHEME)
+    logger.info("WebDAV 凭据已保存 driver_id=%s url=%s", driver_id, clean_url)

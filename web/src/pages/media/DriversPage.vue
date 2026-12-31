@@ -39,6 +39,7 @@
               <a-badge :status="statusBadge(record.id)" />
               <span>{{ record.name }}</span>
               <a-tag v-if="record.type === 'guangya'" color="cyan">光鸭盘</a-tag>
+              <a-tag v-else-if="record.type === 'webdav'" color="green">WebDAV</a-tag>
               <a-tooltip
                 v-if="record.role === 'master'"
                 title="聚合组的主数据源：内容以它为准（媒体库扫描 / STRM / 播放都只认它）"
@@ -397,7 +398,43 @@
 
     <!-- 登录方式选择 -->
     <a-modal v-model:open="loginOpen" title="登录存储源" :footer="null" :width="360">
-      <template v-if="loginDriver">
+      <template v-if="loginDriver && loginDriver.type === 'webdav'">
+        <p class="hint">
+          存储源「{{ loginDriver.name }}」（WebDAV）— 填写地址与账号密码，保存前会先测连。
+        </p>
+
+        <a-alert
+          type="info"
+          show-icon
+          message="WebDAV 当前仅作为「数据同步」上传目标；聚合与迁移不支持。"
+          style="margin-bottom: 12px"
+        />
+        <a-form layout="vertical">
+          <a-form-item label="服务地址">
+            <a-input
+              v-model:value="webdavForm.url"
+              placeholder="https://nas.example.com/dav"
+              class="mono"
+            />
+          </a-form-item>
+          <a-form-item label="用户名">
+            <a-input v-model:value="webdavForm.username" placeholder="可留空（匿名）" />
+          </a-form-item>
+          <a-form-item label="密码">
+            <a-input-password v-model:value="webdavForm.password" placeholder="密码" />
+          </a-form-item>
+        </a-form>
+        <a-button
+          block
+          type="primary"
+          :loading="webdavSaving"
+          :disabled="!webdavForm.url"
+          @click="onSaveWebdav"
+        >
+          保存并测连
+        </a-button>
+      </template>
+      <template v-else-if="loginDriver">
         <p class="hint">存储源「{{ loginDriver.name }}」（光鸭盘）尚未登录。</p>
         <div v-if="loginDriver.type === 'guangya'" class="identity-pick">
           <p class="hint" style="margin: 0 0 6px">扫码身份</p>
@@ -582,6 +619,34 @@ const loginDriver = ref<Driver | null>(null);
  *              且 scope 带 `offline` → 有 `refresh_token` 可自续期
  */
 const loginIdentity = ref<'web' | 'client'>('web');
+
+// -- WebDAV 凭据 --
+const webdavForm = ref<{ url: string; username: string; password: string }>({
+  url: '',
+  username: '',
+  password: '',
+});
+const webdavSaving = ref(false);
+
+async function onSaveWebdav(): Promise<void> {
+  const driver = loginDriver.value;
+  if (!driver) return;
+  webdavSaving.value = true;
+  try {
+    await api.put<{ ok: boolean }>(`/drivers/${String(driver.id)}/credential/webdav`, {
+      url: webdavForm.value.url,
+      username: webdavForm.value.username,
+      password: webdavForm.value.password,
+    });
+    message.success('WebDAV 凭据已保存');
+    loginOpen.value = false;
+    await load();
+  } catch (e) {
+    message.error(errMsg(e, '保存 WebDAV 凭据失败'));
+  } finally {
+    webdavSaving.value = false;
+  }
+}
 
 /** 身份说明（跟着单选取值走，别让用户猜两个选项的差别）。 */
 const loginIdentityHint = computed(() =>
@@ -1150,6 +1215,7 @@ function onLogin(driver: Driver): void {
   loginDriver.value = driver;
   // 每次都从默认身份开始——上一次选的客户端身份不该静默延续
   loginIdentity.value = 'web';
+  webdavForm.value = { url: '', username: '', password: '' };
   loginOpen.value = true;
 }
 

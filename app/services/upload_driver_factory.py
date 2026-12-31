@@ -33,9 +33,7 @@ __all__ = [
 ]
 
 
-async def build_upload_clients(
-    driver_type: str, **kwargs: Any
-) -> tuple[Any, UploadDriver]:
+async def build_upload_clients(driver_type: str, **kwargs: Any) -> tuple[Any, UploadDriver]:
     """按驱动类型构造**驱动**与**上传器**。
 
     Returns:
@@ -47,18 +45,16 @@ async def build_upload_clients(
         DriverError: 该驱动不支持上传，或构造失败。
     """
     if not is_uploadable(driver_type):
-        raise DriverError(
-            f"该存储源不支持上传（当前：{driver_type}）", kind="config"
-        )
+        raise DriverError(f"该存储源不支持上传（当前：{driver_type}）", kind="config")
 
     if driver_type == "guangya":
         return await _build_guangya_clients(**kwargs)
+    if driver_type == "webdav":
+        return await _build_webdav_clients(**kwargs)
 
     # 新增支持上传的网盘时在这里加分支。
     # 记得同时在 UPLOADABLE_DRIVER_TYPES 里登记——否则前端下拉看不到它。
-    raise DriverError(
-        f"该存储源不支持上传（当前：{driver_type}）", kind="config"
-    )
+    raise DriverError(f"该存储源不支持上传（当前：{driver_type}）", kind="config")
 
 
 async def _build_guangya_clients(
@@ -77,3 +73,16 @@ async def _build_guangya_clients(
     driver = build_guangya_driver(credential, on_token_refresh=on_token_refresh)
     uploader = build_guangya_uploader(driver.client, driver)
     return driver, uploader
+
+
+async def _build_webdav_clients(
+    *,
+    credential: str | None,
+    on_token_refresh: Any = None,
+) -> tuple[Any, UploadDriver]:
+    """构造 WebDAV 驱动（读写同一实例；无 Token，不接刷新回调）。"""
+    from app.adapters.drivers.webdav import build_webdav_driver
+    from app.services.driver_factory import _webdav_decoder
+
+    driver = build_webdav_driver(_webdav_decoder(credential))
+    return driver, driver

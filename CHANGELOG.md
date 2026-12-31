@@ -12,6 +12,12 @@
 
 ### Added
 
+- **新增 WebDAV 存储源类型（数据同步上传目标）**（向后兼容增量）：
+  - `drivers.type = "webdav"`：实现 `UploadDriver` + `CloudDriver` 读协议（`app/adapters/drivers/webdav.py`），`UPLOADABLE_DRIVER_TYPES` 加入 `"webdav"`，`GET /api/upload-tasks/capabilities` 的 `uploadable_types` 随之包含它；数据同步的目标目录浏览 / 新建目录 / 上传 / 覆盖（保留大的）/ 删除走既有 `UploadDriver` 流程，前端下拉零改动。
+  - 新增端点 `PUT /api/drivers/{driver_id}/credential/webdav`（body `{url, username, password}`）：先 `PROPFIND Depth:0` 测连（401 / 不可达 → 400），通过后以 `wdcipher:v2:` 加密落库；非 webdav 类型 → 400。响应 `{"ok": true}`。
+  - 新凭据格式 `wdcipher:v2:`（与 `gypcipher` 同一 AES-128-CBC + HMAC 原语）；解绑由 `driver_factory` 的 webdav 解码器负责。
+  - **不支持**：测连（`PROBEABLE_DRIVER_TYPES` 不含 webdav）、Token 续期、聚合组、迁移、302 直链播放（WebDAV 直链需 Basic 认证，浏览器重定向不带）。回滚旧镜像：`drivers` 表 webdav 行保留无害，旧代码不知该类型（上传任务校验会拒绝），删除即可。
+
 - **站点每日上传/下载量变化趋势统计**（向后兼容增量，无破坏面）：
   - 新增表 `site_user_data_daily`（`app/db/models.py:SiteUserDataDaily`）：按北京时间自然日记录每站每日首次与最近一次累计上传/下载量快照；删除站点时同事务级联清理；启动时自动从 `site_user_data` 幂等回填当日基线。
   - 新增端点 `GET /api/v1/user-data/daily-stats?days=30&site_id=...`：返回统计窗口内的连续日期序列、全站汇总指标（周期/今日上传下载增量、当前累计总量）及各站每日增量/累计总量数据点。`days` 限制 `1..365`；指定不存在的 `site_id` 返回 **404**；既有 `GET /api/v1/user-data/trends` 保持不变。
