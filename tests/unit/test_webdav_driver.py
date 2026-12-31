@@ -47,6 +47,83 @@ def test_build_解析凭据与认证头() -> None:
     assert d._cred.auth_header() == "Basic YTpi"
 
 
+def test_只填密码也生成_basic_头() -> None:
+    """匿名口径与保存测连路径一致：用户名或密码任一非空即带 Basic 头。"""
+    assert WebdavCredential(url="https://nas", username="", password="tok").auth_header() == (
+        "Basic OnRvaw=="
+    )
+    assert WebdavCredential(url="https://nas", username="u", password="").auth_header() == (
+        "Basic dTo="
+    )
+    assert WebdavCredential(url="https://nas", username="", password="").auth_header() is None
+
+
+def test_只填密码时驱动请求带_basic_头() -> None:
+    """回归：仅填密码时列目录 / 上传必须带上 Authorization（否则 401）。"""
+    d = WebdavDriver(WebdavCredential(url=BASE, username="", password="tok"))
+    assert d._cred.auth_header() is not None
+
+
+@pytest.mark.asyncio
+async def test_propstat_非200状态被跳过() -> None:
+    """403 的 propstat 不能落成 0 字节幽灵文件。"""
+    xml = (
+        b'<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">'
+        b"<D:response><D:href>/dav/secret.bin</D:href>"
+        b"<D:propstat><D:prop><D:getcontentlength>9</D:getcontentlength></D:prop>"
+        b"<D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>"
+        b"</D:response>"
+        b"<D:response><D:href>/dav/ok.bin</D:href>"
+        b"<D:propstat><D:prop><D:resourcetype/><D:getcontentlength>7</D:getcontentlength></D:prop>"
+        b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+        b"</D:response>"
+        b"</D:multistatus>"
+    )
+    d = _driver(httpx.MockTransport(lambda r: httpx.Response(207, content=xml)))
+    entries = await d.list_dir_by_cid("")
+    assert [e.name for e in entries] == ["ok.bin"]
+    assert entries[0].size == 7 and entries[0].is_dir is False
+
+
+@pytest.mark.asyncio
+async def test_upload_按块递增回调进度(tmp_path: Path) -> None:
+    f = tmp_path / "big.bin"
+    # 2.5 MiB → 3 块（1MB + 1MB + 0.5MB）
+    f.write_bytes(b"x" * (2 * 1024 * 1024 + 512 * 1024))
+    seen: list[int] = []
+    d = _driver(httpx.MockTransport(lambda r: httpx.Response(201)))
+    res = await d.upload_file(f, "/电影", progress=seen.append)
+    assert res.size == f.stat().st_size
+    assert seen[0] == 1024 * 1024
+    assert seen[-1] == f.stat().st_size
+    assert seen == sorted(seen)
+
+
+@pytest.mark.asyncio
+async def test_upload_文件读失败转带路径的_DriverError(tmp_path: Path) -> None:
+    missing = tmp_path / "gone.bin"
+    d = _driver(httpx.MockTransport(lambda r: httpx.Response(201)))
+    with pytest.raises(DriverError) as ei:
+        await d.upload_file(missing, "")
+    assert str(missing) in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_create_dir_非法目录名被拒() -> None:
+    called: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        called.append(req.method)
+        return httpx.Response(201)
+
+    d = _driver(httpx.MockTransport(handler))
+    for bad in ("", "/", "a/b", "..", ".", "a\\b"):
+        with pytest.raises(DriverError) as ei:
+            await d.create_dir(bad, "/电影")
+        assert ei.value.kind == "invalid"
+    assert called == []  # 非法名不发 MKCOL
+
+
 @pytest.mark.asyncio
 async def test_列目录解析_propfind_并跳过自身() -> None:
     def handler(req: httpx.Request) -> httpx.Response:

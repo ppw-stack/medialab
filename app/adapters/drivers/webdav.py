@@ -20,8 +20,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -58,7 +61,12 @@ class WebdavCredential:
         self.password = password
 
     def auth_header(self) -> str | None:
-        """生成 Basic Authorization 头；匿名（空用户名且空密码）返回 None。"""
+        """生成 Basic Authorization 头；匿名（用户名与密码均为空）返回 None。
+
+        与保存测连路径（``driver_auth.set_webdav_credential``）同口径：
+        只要用户名或密码任一非空就带 Basic 头（只填密码 / 只用 token 登录
+        是 WebDAV 的常见写法）。
+        """
         if not self.username and not self.password:
             return None
         raw = f"{self.username}:{self.password}".encode()
@@ -105,11 +113,35 @@ def _normalize_dir(path: str | None) -> str:
     return "/" + "/".join(parts)
 
 
-async def _file_stream(path: Path) -> Any:
-    """把本地文件切成异步字节流（大文件不整体读进内存）。"""
-    with path.open("rb") as fh:
-        while chunk := fh.read(1024 * 1024):
+async def _file_stream(path: Path, progress: Callable[[int], Any] | None = None) -> Any:
+    """把本地文件切成异步字节流（大文件不整体读进内存）。
+
+    文件打开与每次 ``read`` 都放进 ``asyncio.to_thread``——监听根常挂
+    CIFS，同步 IO 卡死会拖住整个事件循环（见 AGENTS.md「事件循环里
+    绝不出现同步 CIFS IO」）。
+
+    ``progress`` 按已产出字节数递增回调（与 ``UploadDriver`` 的
+    「已传字节数」契约一致；大文件上传期间进度条不会停在 0）。
+
+    Raises:
+        DriverError: 本地文件打不开 / 读失败（带路径上下文）。
+    """
+    try:
+        fh = await asyncio.to_thread(path.open, "rb")
+    except OSError as exc:
+        raise DriverError(f"读取本地文件失败：{path}（{exc}）") from exc
+    sent = 0
+    try:
+        while chunk := await asyncio.to_thread(fh.read, 1024 * 1024):
+            sent += len(chunk)
+            if progress is not None:
+                progress(sent)
             yield chunk
+    except OSError as exc:
+        raise DriverError(f"读取本地文件失败：{path}（{exc}）") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(fh.close)
 
 
 def _join_url(base: str, path: str) -> str:
@@ -152,6 +184,7 @@ class WebdavDriver(CloudDriver, UploadDriver):
         return self._client
 
     async def aclose(self) -> None:
+        """关闭底层 HTTP 客户端并释放连接池（可重复调用）。"""
         if self._client is not None:
             await self._client.aclose()
             self._client = None
@@ -245,13 +278,17 @@ class WebdavDriver(CloudDriver, UploadDriver):
                 continue
             is_dir = False
             size = 0
+            has_ok_propstat = False
             for propstat in item.findall(_PROPSTAT):
                 status = propstat.findtext(_STATUS) or ""
-                if " 200 " not in status and " 404 " in status:
+                if " 200 " not in status:
+                    # 非 200 的 propstat（404 缺失 / 403 无权限 / 500）不参与
+                    # 解析——否则条目缺 resourcetype 与 getcontentlength
                     continue
                 prop = propstat.find(_PROP)
                 if prop is None:
                     continue
+                has_ok_propstat = True
                 if prop.find("{DAV:}resourcetype/{DAV:}collection") is not None:
                     is_dir = True
                 size_el = prop.find("{DAV:}getcontentlength")
@@ -259,6 +296,11 @@ class WebdavDriver(CloudDriver, UploadDriver):
                     size_text = str(size_el.text or "").strip()
                     if size_text.isdigit():
                         size = int(size_text)
+            if not has_ok_propstat:
+                # 没有任何 200 propstat 的条目（如 403 无权限）属性全不可信 →
+                # 不列出来（否则落成 is_dir=False、size=0 的幽灵文件，影响
+                # uploader 的「保留大的」远端大小判断）
+                continue
             rel_dir = parent_path.rstrip("/")
             results.append(
                 CloudFile(
@@ -286,6 +328,13 @@ class WebdavDriver(CloudDriver, UploadDriver):
 
         先尝试 ``PUT``（PUT 天然幂等，覆盖同名文件）；若服务端拒绝（405），
         回退「DELETE + PUT」。
+
+        ``progress`` 在流式发送的每一块产出时按已发出字节数递增回调
+        （与 ``UploadDriver`` 契约一致）；传完后补一次 ``size`` 收尾。
+
+        Raises:
+            DriverError: 本地文件读取失败 / 网络错误 / 非 2xx 响应
+                （401/403 → kind="auth"，404 → kind="not_found"）。
         """
         try:
             stat = path.stat()
@@ -298,7 +347,7 @@ class WebdavDriver(CloudDriver, UploadDriver):
         url = _join_url(self._cred.url, target)
 
         try:
-            resp = await self._get_client().put(url, content=_file_stream(path))
+            resp = await self._get_client().put(url, content=_file_stream(path, progress))
         except httpx.HTTPError as exc:
             raise DriverError(f"WebDAV 上传失败：{exc}", kind="network") from exc
 
@@ -309,7 +358,7 @@ class WebdavDriver(CloudDriver, UploadDriver):
             except httpx.HTTPError as exc:
                 logger.debug("WebDAV 覆盖前 DELETE 失败（忽略）：%s", exc)
             try:
-                resp = await self._get_client().put(url, content=_file_stream(path))
+                resp = await self._get_client().put(url, content=_file_stream(path, progress))
             except httpx.HTTPError as exc:
                 raise DriverError(f"WebDAV 上传失败：{exc}", kind="network") from exc
 
@@ -325,7 +374,11 @@ class WebdavDriver(CloudDriver, UploadDriver):
         )
 
     async def delete_file(self, file_id: str) -> None:
-        """DELETE 云端文件（``file_id`` 是路径）。"""
+        """DELETE 云端文件（``file_id`` 是路径）。
+
+        Raises:
+            DriverError: 网络错误 / 非 2xx 响应（404 视为已删除，幂等成功）。
+        """
         path = _normalize_dir(file_id)
         try:
             resp = await self._get_client().delete(_join_url(self._cred.url, path))
@@ -336,7 +389,17 @@ class WebdavDriver(CloudDriver, UploadDriver):
         self._require_status(resp, "删除", (200, 202, 204))
 
     async def create_dir(self, name: str, parent_id: str = "") -> tuple[str, bool]:
-        """建一层目录（已存在则复用）。返回 ``(路径, 是否新建)``。"""
+        """建一层目录（已存在则复用）。返回 ``(路径, 是否新建)``。
+
+        ``name`` 只允许**一层目录名**：不能为空、不能含路径分隔符、
+        不能是 ``.`` / ``..``（否则 MKCOL 会打到父目录本身或越出预期目录）。
+
+        Raises:
+            DriverError: 目录名非法（``kind="invalid"``）/ 网络错误 /
+                非 2xx 响应（405 例外：目录已存在 → 复用）。
+        """
+        if not name or "/" in name or "\\" in name or name in (".", "..") or "\x00" in name:
+            raise DriverError(f"WebDAV 目录名非法：{name!r}", kind="invalid")
         parent = _normalize_dir(parent_id)
         target = parent + "/" + name
         url = _join_url(self._cred.url, target)

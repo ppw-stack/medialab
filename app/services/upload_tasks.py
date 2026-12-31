@@ -706,8 +706,9 @@ async def create_target_dir(
     async def _on_refresh(cred: Any) -> None:
         await persist_guangya_credential(row_id, cred)
 
+    driver: Any = None
     try:
-        _driver, uploader = await build_upload_clients(
+        driver, uploader = await build_upload_clients(
             driver_type, credential=credential, on_token_refresh=_on_refresh
         )
         dir_id, created = await uploader.create_dir(clean_name, str(parent_id or ""))
@@ -720,6 +721,15 @@ async def create_target_dir(
             exc,
         )
         raise UploadTaskError(str(exc), status_code=400, kind="upstream") from exc
+    finally:
+        # 临时构造的驱动/上传器用完即弃——关闭其 HTTP 客户端（WebDAV 的
+        # httpx.AsyncClient 不关就是每次建目录泄漏一个连接池）
+        closer = getattr(driver, "aclose", None)
+        if closer is not None:
+            try:
+                await closer()
+            except Exception as exc:
+                logger.debug("关闭临时上传驱动失败（忽略）：%s", exc)
     logger.info(
         "新建目标目录 driver_id=%s parent_id=%s name=%s dir_id=%s created=%s",
         driver_id,

@@ -284,6 +284,67 @@ WEBDAV_SCHEME = "wdcipher:v2:"
 WEBDAV_SCHEME_PREFIX = "wdcipher:"
 
 
+async def _validate_webdav_url(clean_url: str) -> None:
+    """校验 WebDAV 地址（防 SSRF / 凭据泄露到非预期主机）。
+
+    - 只接受 ``http://`` / ``https://``，主机名必须存在
+    - **拒绝 URL 内嵌 userinfo**（``https://u:p@host``）——凭据走单独的
+      ``Authorization`` 头，不能藏在 URL 里发到非预期主机
+    - 端口合法（1-65535）
+    - 解析主机名并**拒绝任何非全局地址**（环回 / 私有网段 / 链路本地 /
+      保留地址）——同类服务（302 播放等）也拒绝内网地址，此处保持一致
+
+    Raises:
+        DriverAuthError: 地址非法或指向内网 / 保留地址（400）。
+    """
+    import asyncio
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(clean_url)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise DriverAuthError("WebDAV 地址格式非法", status_code=400, kind="invalid") from exc
+    if parsed.scheme not in ("http", "https") or not hostname:
+        raise DriverAuthError(
+            "WebDAV 地址必须以 http:// 或 https:// 开头", status_code=400, kind="invalid"
+        )
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise DriverAuthError(
+            "WebDAV 地址不能包含用户名或密码（请在下方填写账号）",
+            status_code=400,
+            kind="invalid",
+        )
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    if not 1 <= port <= 65535:
+        raise DriverAuthError("WebDAV 地址端口非法", status_code=400, kind="invalid")
+    try:
+        addrinfo = await asyncio.get_running_loop().getaddrinfo(
+            hostname, port, type=socket.SOCK_STREAM
+        )
+    except (OSError, UnicodeError) as exc:
+        raise DriverAuthError(
+            f"WebDAV 主机无法解析：{hostname}（{exc}）", status_code=400, kind="invalid"
+        ) from exc
+    for _, _, _, _, sockaddr in addrinfo:
+        try:
+            ip = ipaddress.ip_address(sockaddr[0])
+        except ValueError as exc:
+            raise DriverAuthError("WebDAV 地址非法", status_code=400, kind="invalid") from exc
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise DriverAuthError(
+                f"WebDAV 地址不能指向内网或保留地址：{hostname}",
+                status_code=400,
+                kind="invalid",
+            )
+
+
 async def set_webdav_credential(driver_id: int, *, url: str, username: str, password: str) -> None:
     """保存 WebDAV 凭据（地址 + 用户名 + 密码），加密落盘。
 
@@ -291,7 +352,7 @@ async def set_webdav_credential(driver_id: int, *, url: str, username: str, pass
     在配置时就报出来，而不是等同步任务失败。
 
     Raises:
-        DriverAuthError: 类型不是 webdav（400）/ 地址非法（400）/
+        DriverAuthError: 类型不是 webdav（400）/ 地址非法或指向内网（400）/
             连通或认证失败（400，用户可改正）。
         DriverServiceError: 存储源不存在（404）/ 加密失败。
     """
@@ -307,20 +368,27 @@ async def set_webdav_credential(driver_id: int, *, url: str, username: str, pass
         raise DriverAuthError(
             "WebDAV 地址必须以 http:// 或 https:// 开头", status_code=400, kind="invalid"
         )
+    await _validate_webdav_url(clean_url)
 
     headers = {"Depth": "0"}
     if username or password:
         token = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
         headers["Authorization"] = f"Basic {token}"
     try:
-        resp = await httpx.AsyncClient(timeout=15.0, follow_redirects=True).request(
-            "PROPFIND", clean_url + "/", headers=headers
-        )
+        # 不跟随重定向：Basic 凭据会被带到重定向目标（非预期主机）
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            resp = await client.request("PROPFIND", clean_url + "/", headers=headers)
     except httpx.HTTPError as exc:
         raise DriverAuthError(f"WebDAV 连接失败：{exc}", status_code=400, kind="invalid") from exc
     if resp.status_code == 401:
         raise DriverAuthError(
             "WebDAV 认证失败（401）：用户名或密码错误", status_code=400, kind="invalid"
+        )
+    if resp.status_code in (301, 302, 303, 307, 308):
+        raise DriverAuthError(
+            f"WebDAV 地址发生重定向（HTTP {resp.status_code}）：请填写最终地址（不要带重定向）",
+            status_code=400,
+            kind="invalid",
         )
     if resp.status_code not in (200, 207):
         raise DriverAuthError(

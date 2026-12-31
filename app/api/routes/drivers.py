@@ -378,7 +378,13 @@ class WebdavCredentialIn(BaseModel):
 async def set_webdav_credential_route(
     driver_id: int, payload: WebdavCredentialIn
 ) -> dict[str, bool]:
-    """保存 WebDAV 凭据（地址 + 账号密码），先测连再落盘。"""
+    """保存 WebDAV 凭据（地址 + 账号密码），先测连再落盘。
+
+    Raises:
+        HTTPException: 存储源不存在（404）、类型不是 WebDAV（400）、
+            地址非法 / 指向内网或保留地址（400）、地址不可达 / 认证失败 /
+            重定向（400）——由 DriverAuthError / DriverServiceError 翻译。
+    """
     try:
         await driver_auth.set_webdav_credential(
             driver_id,

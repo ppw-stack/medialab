@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import secrets
+from typing import Any
+
 import httpx
 import pytest
 import respx
@@ -17,12 +20,35 @@ from app.services import driver_auth
 from app.services.upload_driver_factory import build_upload_clients
 
 ENV = "CREDENTIAL_ENCRYPTION_SECRET"
-SECRET = "test-secret"
 
 
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(ENV, SECRET)
+    # 运行时随机生成加密密钥（不落任何密钥字面量到仓库）
+    monkeypatch.setenv(ENV, secrets.token_urlsafe(32))
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测连前的 DNS 校验：把 ``nas.example.com`` 解析成公网地址。
+
+    ``example.com`` 是保留域名（在部分环境解析到 127.x 或直接 NXDOMAIN），
+    而 :func:`driver_auth._validate_webdav_url` 会拒绝非全局地址——这里
+    只替 DNS 解析兜底（不绕过内网校验；真正的请求仍由 respx 拦截）。
+    """
+    import asyncio
+    import socket
+
+    async def _fake_getaddrinfo(
+        self: asyncio.AbstractEventLoop,
+        host: str,
+        port: Any,
+        *args: Any,
+        **kwargs: Any,
+    ) -> list[tuple[Any, ...]]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", _fake_getaddrinfo)
 
 
 async def _add_driver() -> int:
