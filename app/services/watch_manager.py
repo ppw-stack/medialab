@@ -547,7 +547,9 @@ async def stop_watcher(task_id: int) -> None:
     await drain_cleanup_tasks(wait_sec=20.0)
     _QUEUES_LARGE.pop(task_id, None)
     _QUEUES_SMALL.pop(task_id, None)
-    _CONTEXTS.pop(task_id, None)
+    old_ctx = _CONTEXTS.pop(task_id, None)
+    if old_ctx is not None:
+        await old_ctx.aclose()
     # 落点与它的组级幂等索引**一起清**（索引挂在落点上）
     _LANDINGS.pop(task_id, None)
     _TARGET_DRIVER_IDS.pop(task_id, None)
@@ -808,7 +810,7 @@ async def _switch_landing(task_id: int, candidate: LandingCandidate) -> None:
         return
     driver, uploader = await _build_clients(candidate.driver_id)
     settings = get_settings()
-    _CONTEXTS[task_id] = SyncContext(
+    new_ctx = SyncContext(
         driver=driver,
         uploader=uploader,
         index=CloudDirIndex(driver, candidate.root_id),
@@ -821,6 +823,9 @@ async def _switch_landing(task_id: int, candidate: LandingCandidate) -> None:
         # 换盘后子目录前缀**跟着任务走**（新副盘的缓冲根下同名子目录）
         dir_prefix=landing.sub_path,
     )
+    _CONTEXTS[task_id] = new_ctx
+    # 旧上下文的驱动连接池要释放（WebDAV 的 httpx.AsyncClient 不关就是泄漏）
+    await ctx.aclose()
     landing.driver_id = candidate.driver_id
     landing.driver_name = candidate.driver_name
     landing.root_id = candidate.root_id

@@ -1,6 +1,6 @@
 """驱动工厂。
 
-按 ``driver.type`` 构造对应驱动实例。当前只注册 ``guangya``。
+按 ``driver.type`` 构造对应驱动实例。当前注册 ``guangya`` 与 ``webdav``。
 
 新增驱动只需：实现 :class:`app.adapters.drivers.base.CloudDriver` 协议，
 在此注册表中加一行——中转层与缓存层不用改。
@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import inspect
+import os
 from collections.abc import Callable
 from typing import Any
 
 from app.adapters.drivers.base import CloudDriver, DriverError
+from app.adapters.drivers.credential_crypto import SECRET_ENV, CredentialCryptoError
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -103,6 +105,18 @@ def registered_types() -> list[str]:
     return sorted(_REGISTRY)
 
 
+def _webdav_decoder(credential: str | None) -> str | None:
+    """WebDAV 凭据解码：``wdcipher:v2:`` 密文 → 明文 JSON（其它原样返回）。"""
+    if not credential or not credential.startswith("wdcipher:"):
+        return credential
+    from app.adapters.drivers.credential_crypto import decrypt_with_scheme
+
+    secret = os.environ.get(SECRET_ENV, "")
+    if not secret:
+        raise CredentialCryptoError(f"凭据是密文但未配置 {SECRET_ENV}，无法解密")
+    return decrypt_with_scheme(credential, secret, "wdcipher:v2:", "wdcipher:")
+
+
 def _register_builtin() -> None:
     """注册内置驱动。
 
@@ -117,6 +131,17 @@ def _register_builtin() -> None:
         # 光鸭的凭据是一组字段（token 三件套），由驱动**自己**解密——
         # 解码器的契约是「返回字符串」，塞不下一组结构化数据。
         register_driver("guangya", build_guangya_driver)
+
+    # WebDAV：凭据是 ``{"url","username","password"}`` 的密文（``wdcipher:v2:``
+    # 方案，由 ``driver_service.store_credential`` 加密）。解码器负责把
+    # 密文还原成明文 JSON——与光鸭一致，结构化解密在驱动侧做。
+    from app.adapters.drivers.webdav import build_webdav_driver
+
+    register_driver(
+        "webdav",
+        build_webdav_driver,
+        credential_decoder=_webdav_decoder,
+    )
 
 
 _register_builtin()

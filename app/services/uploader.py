@@ -248,6 +248,24 @@ class SyncContext:
             return prefix
         return f"{prefix}/{rel}"
 
+    async def aclose(self) -> None:
+        """关闭驱动持有的 HTTP 客户端（如 WebDAV 的 ``aclose``；无则无操作）。
+
+        任务的上下文在 ``stop_watcher`` / 聚合换盘时被丢弃——不关闭的话
+        驱动的连接池会随每次任务启动累积泄漏（单实例进程长期运行）。
+        """
+        seen: set[int] = set()
+        for obj in (self.driver, self.uploader):
+            if obj is None or id(obj) in seen:
+                continue
+            seen.add(id(obj))
+            close = getattr(obj, "aclose", None)
+            if close is None:
+                continue
+            result = close()
+            if hasattr(result, "__await__"):
+                await result
+
 
 async def sync_file(
     ctx: SyncContext,

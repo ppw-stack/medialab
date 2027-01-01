@@ -32,9 +32,7 @@ from app.services.driver_service import (
     update_driver_config,
 )
 
-router = APIRouter(
-    prefix="/api/drivers", tags=["drivers"], dependencies=[Depends(require_session)]
-)
+router = APIRouter(prefix="/api/drivers", tags=["drivers"], dependencies=[Depends(require_session)])
 
 
 class DriverIn(BaseModel):
@@ -336,9 +334,7 @@ async def browse_driver_dirs_route(driver_id: int, parent_id: str = "") -> dict[
 
 
 @router.post("/{driver_id}/scan")
-async def scan_driver_route(
-    driver_id: int, prune: bool | None = None
-) -> dict[str, object]:
+async def scan_driver_route(driver_id: int, prune: bool | None = None) -> dict[str, object]:
     """启动扫描任务（**立即返回 job_id**，扫描在后台跑）。
 
     为什么要异步：限速 1s/请求下扫一棵大树要几分钟，同步 HTTP 会让用户
@@ -368,6 +364,41 @@ async def remove_driver_route(driver_id: int) -> dict[str, bool]:
     return {"ok": True}
 
 
+class WebdavCredentialIn(BaseModel):
+    """WebDAV 账号密码（设置即保存）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(..., min_length=1, max_length=1024)
+    username: str = Field(default="", max_length=256)
+    password: str = Field(default="", max_length=1024)
+
+
+@router.put("/{driver_id}/credential/webdav")
+async def set_webdav_credential_route(
+    driver_id: int, payload: WebdavCredentialIn
+) -> dict[str, bool]:
+    """保存 WebDAV 凭据（地址 + 账号密码），先测连再落盘。
+
+    Raises:
+        HTTPException: 存储源不存在（404）、类型不是 WebDAV（400）、
+            地址非法 / 指向内网或保留地址（400）、地址不可达 / 认证失败 /
+            重定向（400）——由 DriverAuthError / DriverServiceError 翻译。
+    """
+    try:
+        await driver_auth.set_webdav_credential(
+            driver_id,
+            url=payload.url,
+            username=payload.username,
+            password=payload.password,
+        )
+    except DriverAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except DriverServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"ok": True}
+
+
 @router.post("/{driver_id}/qr/start", response_model=QRStartOut)
 async def start_qr(
     driver_id: int,
@@ -388,16 +419,12 @@ async def start_qr(
             由 DriverAuthError / DriverServiceError 翻译为对应状态码。
     """
     try:
-        result = await driver_auth.start_qr(
-            driver_id, client_mode=(mode == "client")
-        )
+        result = await driver_auth.start_qr(driver_id, client_mode=(mode == "client"))
     except DriverAuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except DriverServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return QRStartOut(
-        session_id=result.session_id, qr_image_b64=result.qr_image_b64, mode=mode
-    )
+    return QRStartOut(session_id=result.session_id, qr_image_b64=result.qr_image_b64, mode=mode)
 
 
 @router.get("/{driver_id}/qr/status", response_model=QRStatusOut)
@@ -432,9 +459,7 @@ async def send_sms_code(driver_id: int, payload: SmsSendIn) -> SmsSendOut:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except DriverServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return SmsSendOut(
-        captcha_token=result.captcha_token, captcha_url=result.captcha_url
-    )
+    return SmsSendOut(captcha_token=result.captcha_token, captcha_url=result.captcha_url)
 
 
 @router.post("/{driver_id}/login/sms/verify", response_model=SmsVerifyOut)

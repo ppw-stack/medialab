@@ -133,7 +133,7 @@ class UploadDriver(Protocol):
 #: 后端用它校验「这个存储源能不能作为同步目标」，前端靠
 #: ``GET /api/upload-tasks/capabilities`` 拿它来过滤存储源下拉——
 #: **两侧读同一份**，加驱动时前端零改动。
-UPLOADABLE_DRIVER_TYPES: frozenset[str] = frozenset({"guangya"})
+UPLOADABLE_DRIVER_TYPES: frozenset[str] = frozenset({"guangya", "webdav"})
 
 
 def is_uploadable(driver_type: str) -> bool:

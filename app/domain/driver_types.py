@@ -56,8 +56,10 @@ def is_probeable(driver_type: str) -> bool:
 #: 为什么需要它：浏览「媒体库目录」时 ``media_cid`` **还没配**，起点必须是
 #: 账号根。各网盘的根 id 写法不同，传错列不出东西——故收敛到这里，
 #: 前端不必知道差异，``parent_id`` 留空即由后端解析。
+#: WebDAV：根目录路径为空串（目录 id 就是服务端绝对路径）。
 ROOT_DIR_IDS: Final[dict[str, str]] = {
     "guangya": "",
+    "webdav": "",
 }
 
 
@@ -73,6 +75,7 @@ def root_dir_id(driver_type: str) -> str | None:
 #: ``if type == "guangya"``。
 MEDIA_CID_LABELS: Final[dict[str, str]] = {
     "guangya": "光鸭媒体库 fileId",
+    "webdav": "媒体库目录路径",
 }
 
 
